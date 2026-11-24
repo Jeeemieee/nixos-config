@@ -440,6 +440,15 @@
         assert lib.hasInfix "plasma-shutdown-after-brave"
           user.xdg.dataFile."dbus-1/services/org.kde.Shutdown.service".text;
         assert user.programs.plasma.session.sessionRestore.restoreOpenApplicationsOnLogin == "emptySession";
+        # A switch makes KWin read its changed window rules at once, instead of at the next login
+        assert lib.hasInfix "org.kde.KWin /KWin org.kde.KWin reconfigure" (
+          user.home.activation.kwinReloadRules.data or ""
+        );
+        # On mains power a closed lid locks the screen and long-running work goes on; on battery it still sleeps
+        # plasma-manager stores KDE's numbers for these choices: 32 is lockScreen, 1 is sleep
+        assert
+          user.programs.plasma.powerdevil.AC.whenLaptopLidClosed == 32
+          && user.programs.plasma.powerdevil.battery.whenLaptopLidClosed == 1;
         # KDE's file search leaves out the workers' copies and simulation output, and stays within 1 GiB instead of KDE's 25 %
         assert
           (user.programs.plasma.configFile.baloofilerc.General."exclude folders".value or null)

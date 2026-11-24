@@ -58,13 +58,14 @@
 
         ## Part 4. Power
         # Never suspend long-running work on mains power, but suspend after twenty idle minutes on battery
-        # Turn the display off after ten minutes and suspend when the lid closes
+        # Turn the display off after ten minutes; a closed lid locks the screen on mains power and suspends on battery
         # Hibernation is unavailable (docs/DISK.md)
         powerdevil = {
           AC = {
             autoSuspend.action = "nothing";
             turnOffDisplay.idleTimeout = 600;
-            whenLaptopLidClosed = "sleep";
+            # Locked, the screen off with the lid, and the workers and simulations keep running
+            whenLaptopLidClosed = "lockScreen";
           };
           battery = {
             autoSuspend = {

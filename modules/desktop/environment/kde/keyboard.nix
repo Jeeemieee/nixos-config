@@ -7,7 +7,7 @@
 { inputs, ... }:
 {
   flake.modules.homeManager.desktop-kde =
-    { lib, ... }:
+    { lib, pkgs, ... }:
     let
       ## Part 1. Private desktop names and shortcut positions
       # Read the private ordered names from the secrets input rather than publishing them here
@@ -138,5 +138,17 @@
           };
         };
       };
+
+      ## Part 6. Reload after a switch
+      # plasma-manager writes kwinrulesrc and kwinrc during activation, but KWin reads them only at login or when asked
+      # Ask the running KWin, after plasma-manager has written them; without a session (at boot) there is nothing to ask
+      home.activation.kwinReloadRules = lib.hm.dag.entryAfter [ "configure-plasma" ] ''
+        bus=/run/user/$(${pkgs.coreutils}/bin/id -u)/bus
+        if [ -S "$bus" ]; then
+          if ! $DRY_RUN_CMD env DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" ${pkgs.systemd}/bin/busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure > /dev/null 2>&1; then
+            echo "KWin did not reload its window rules; they apply at the next login, or now with: busctl --user call org.kde.KWin /KWin org.kde.KWin reconfigure" >&2
+          fi
+        fi
+      '';
     };
 }
