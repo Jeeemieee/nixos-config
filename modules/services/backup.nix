@@ -73,6 +73,8 @@ in
           "/home/*/.local/share/Trash"
           # Rootless Docker's images, containers and volumes, pulled or built again
           "/home/*/.local/share/docker"
+          # KDE's file-search index, rebuilt by Baloo from the files themselves
+          "/home/*/.local/share/baloo"
           # Development environments, rebuilt from flake.nix, pyproject.toml or package.json
           ".direnv"
           ".venv"

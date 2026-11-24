@@ -14,6 +14,7 @@ Snapshots on a system disk ([DISK.md](DISK.md)) undo mistakes within days; the b
   | `/home/*/.cache` | Caches, rebuilt by their programs |
   | `/home/*/.local/share/Trash` | Files that were already deleted |
   | `/home/*/.local/share/docker` | Rootless Docker's images, containers and volumes |
+  | `/home/*/.local/share/baloo` | KDE's file-search index, rebuilt from the files themselves |
   | `/home/*/.local/share/Steam/steamapps`, `/home/*/.steam/steam/steamapps` | Odin only: Steam downloads and Proton prefixes, downloaded or recreated again |
   | `/home/*/Games` | Odin only: the default Heroic and Lutris game libraries; valuable saves are exported separately |
   | `.direnv`, `.venv`, `node_modules` | Development environments, rebuilt from their definition files |

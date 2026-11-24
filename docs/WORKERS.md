@@ -292,7 +292,7 @@ All of them are options of `hostSpec.workers`, set in one block of the host's fi
 | `processorWeight` | Relative share of contended processors for the whole worker group; the desktop default is 100 | 20 | `systemctl --user set-property --runtime workers.slice CPUWeight=30` |
 | `brokerMemory` | Memory of one broker | 64M | |
 | `nixDaemonMemory` | Memory of Nix builds | 12G | `sudo systemctl set-property --runtime nix-daemon.service MemoryMax=16G` |
-| `slots`, `parallelTokens` | Jobs of `queue run` at once; of those, with `--parallel` | 5, 1 | |
+| `slots`, `parallelTokens` | Jobs of `queue run` at once; of those, with `--parallel` | 8, 2 (the defaults are 5, 1) | |
 | `maxSlots` | Ordinary queue slots held by one sandbox, including acceptance and parallel jobs | 2 | |
 | `jobProcessors` | Processor time of one ordinary run or acceptance job, in CPUs; not parallel, timing or exclusive | 2 | |
 | `maxRequests` | Requests of one sandbox waiting or running | 8 | |

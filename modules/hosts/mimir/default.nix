@@ -44,6 +44,10 @@ in
       agentMemory = "3G";
       # Yield contended processors to the desktop: its default weight 100 gets five shares for the workers' one
       processorWeight = 20;
+      # Eight jobs at once, two of them with several processes: most jobs use one processor, so five left most of the
+      # 24 work processors idle (2026-11-19: 33.5 h of waiting against 47 h of running, at about 20 % processor use)
+      slots = 8;
+      parallelTokens = 2;
       # Leave queue slots for other sandboxes, and keep an ordinary job within two processors
       maxSlots = 2;
       jobProcessors = 2;

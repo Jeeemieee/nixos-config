@@ -75,6 +75,18 @@
             whenLaptopLidClosed = "sleep";
           };
         };
+
+        ## Part 5. File search
+        # Leave out the workers' copies of projects and the simulation output: millions of generated files that nobody searches
+        # The projects themselves stay searchable in ~/projects; $HOME is expanded by KDE when it reads the setting
+        configFile.baloofilerc.General."exclude folders" = {
+          value = "$HOME/workers/,$HOME/scratch/";
+          shellExpand = true;
+        };
       };
+
+      # KDE lets its file indexer grow to a quarter of all memory; keep it within 1 GiB instead
+      # A drop-in beside KDE's own service, so that KDE's unit stays as it is
+      xdg.configFile."systemd/user/kde-baloo.service.d/memory.conf".text = "[Service]\nMemoryHigh=1G\n";
     };
 }

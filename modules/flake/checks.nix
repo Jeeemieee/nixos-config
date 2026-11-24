@@ -440,6 +440,14 @@
         assert lib.hasInfix "plasma-shutdown-after-brave"
           user.xdg.dataFile."dbus-1/services/org.kde.Shutdown.service".text;
         assert user.programs.plasma.session.sessionRestore.restoreOpenApplicationsOnLogin == "emptySession";
+        # KDE's file search leaves out the workers' copies and simulation output, and stays within 1 GiB instead of KDE's 25 %
+        assert
+          (user.programs.plasma.configFile.baloofilerc.General."exclude folders".value or null)
+          == "$HOME/workers/,$HOME/scratch/"
+          && user.programs.plasma.configFile.baloofilerc.General."exclude folders".shellExpand;
+        assert
+          (user.xdg.configFile."systemd/user/kde-baloo.service.d/memory.conf".text or "")
+          == "[Service]\nMemoryHigh=1G\n";
         # Zotero Connector and Plasma Integration are installed next to Bitwarden
         assert lib.all (id: builtins.elem id (braveDefaults.ExtensionInstallForcelist or [ ])) [
           "ekhagklcjbdpajgpjgmbionohlpdbjgc"
@@ -639,6 +647,7 @@
             ".venv"
             "/home/*/.cache"
             "/home/*/.local/share/Trash"
+            "/home/*/.local/share/baloo"
             "/home/*/.local/share/docker"
             "/home/*/scratch"
             "__pycache__"
