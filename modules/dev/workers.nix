@@ -465,6 +465,12 @@ in
           example = "8G";
           description = "Memory limit of all agents together, without their jobs, so that jobs keep a share of the total.";
         };
+        agentsSwap = lib.mkOption {
+          type = lib.types.str;
+          default = "0";
+          example = "8G";
+          description = "Swap that the agents together may use, so that idle sessions move to swap instead of being stopped at agentsMemory. Jobs, brokers and the preparation of copies get none, so that their limits and timings stay exact.";
+        };
         agentMemory = lib.mkOption {
           type = lib.types.str;
           example = "6G";
@@ -571,7 +577,7 @@ in
         hostSpec.workers.sandbox = {
           helper = if zfs then "/run/wrappers/bin/sudo -n ${helper}/bin/worker-datasets" else null;
           tmpfsBytes = lib.mapAttrs (_: size: size * 1024 * 1024) cfg.tmpfsMiB;
-          inherit (cfg) agentMemory;
+          inherit (cfg) agentMemory agentsSwap;
           start = "${start}";
           startSpec = lib.concatStringsSep " " startSpecCommand;
           supervise = "${python} ${checked ../../workers/supervise.py}";
@@ -646,18 +652,24 @@ in
 
         # The resource groups, in the user's systemd. The limits of an agent's own scope and of a broker are set when they start
         systemd.user.slices = {
+          # Only the agents may swap, and only up to agentsSwap: idle sessions move out instead of being stopped
           workers.sliceConfig = {
             MemoryMax = cfg.totalMemory;
-            MemorySwapMax = 0;
+            MemorySwapMax = cfg.agentsSwap;
             CPUWeight = cfg.processorWeight;
           };
           workers-agents.sliceConfig = {
             MemoryMax = cfg.agentsMemory;
+            MemorySwapMax = cfg.agentsSwap;
             CPUQuota = cfg.agentsCpuQuota;
           };
-          workers-jobs.sliceConfig = { };
-          workers-timing.sliceConfig = lib.mkIf (cfg.timingCpus != "") { AllowedCPUs = cfg.timingCpus; };
-          workers-brokers.sliceConfig = { };
+          # Jobs, timing jobs and brokers never swap, so that their limits and timings stay exact
+          workers-jobs.sliceConfig.MemorySwapMax = 0;
+          workers-timing.sliceConfig = {
+            MemorySwapMax = 0;
+          }
+          // lib.optionalAttrs (cfg.timingCpus != "") { AllowedCPUs = cfg.timingCpus; };
+          workers-brokers.sliceConfig.MemorySwapMax = 0;
         };
         # The user's systemd may say which CPUs its slices use; without this it has memory and processor time only
         systemd.services."user@" = {
@@ -974,6 +986,8 @@ in
               totalMemory = "1G";
               agentsMemory = "512M";
               agentMemory = "256M";
+              # The agents' swap of case M9: allowed for sessions, never for jobs or brokers
+              agentsSwap = "128M";
               memoryUnit = "32M";
               jobMemory = {
                 run = "64M";

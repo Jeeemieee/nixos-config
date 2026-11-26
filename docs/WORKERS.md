@@ -281,8 +281,8 @@ Heavy work goes through `queue`. An agent's own sandbox has a small budget; a qu
 
 | Limit | Option | What happens at the limit |
 | --- | --- | --- |
-| All sandboxes, brokers and jobs together | `totalMemory`; `processorWeight` against the user's other resource groups; they have no swap | The kernel stops a process at the memory limit; under CPU contention, the desktop's default weight gets the larger share |
-| All agents together, without their jobs | `agentsMemory`, `agentsCpuQuota` | A process of an agent is stopped; the agents share that much processor time |
+| All sandboxes, brokers and jobs together | `totalMemory`; `processorWeight` against the user's other resource groups; only the agents may swap (`agentsSwap`), never jobs or brokers | The kernel stops a process at the memory limit; under CPU contention, the desktop's default weight gets the larger share |
+| All agents together, without their jobs | `agentsMemory`, `agentsSwap`, `agentsCpuQuota` | Idle parts of sessions move to swap, up to `agentsSwap`; beyond both a process of an agent is stopped; the agents share that much processor time |
 | One agent's sandbox, its folders in memory included | `agentMemory` | A process in it is stopped; the agent's shell survives |
 | One broker | `brokerMemory` | |
 | Nix builds, which run in the Nix daemon and not in any sandbox | `nixDaemonMemory`; never on the timing cores; behind interactive work | |
@@ -295,8 +295,9 @@ All of them are options of `hostSpec.workers`, set in one block of the host's fi
 
 | Option | What it limits | Laptop | Until the next restart |
 | --- | --- | --- | --- |
-| `totalMemory` | Memory of all sandboxes and jobs together | 18G | `systemctl --user set-property --runtime workers.slice MemoryMax=20G` |
-| `agentsMemory` | Memory of all agents together, without their jobs | 6G | `systemctl --user set-property --runtime workers-agents.slice MemoryMax=8G` |
+| `totalMemory` | Memory of all sandboxes and jobs together | 20G | `systemctl --user set-property --runtime workers.slice MemoryMax=22G` |
+| `agentsMemory` | Memory of all agents together, without their jobs | 8G | `systemctl --user set-property --runtime workers-agents.slice MemoryMax=10G` |
+| `agentsSwap` | Swap of all agents together, for the idle parts of their sessions; jobs, brokers and the preparation of copies never swap | 8G (default 0) | `systemctl --user set-property --runtime workers-agents.slice MemorySwapMax=12G` (and `workers.slice`) |
 | `agentMemory` | Memory of one agent's sandbox | 3G | `systemctl --user set-property --runtime worker:<project>:<branch>:<name>.scope MemoryMax=4G`, for one that runs |
 | `agentsCpuQuota` | Processor time of all agents together; 100% is one CPU | 400% | `systemctl --user set-property --runtime workers-agents.slice CPUQuota=600%` |
 | `processorWeight` | Relative share of contended processors for the whole worker group; the desktop default is 100 | 20 | `systemctl --user set-property --runtime workers.slice CPUWeight=30` |

@@ -258,4 +258,18 @@ with case("M8: every role's text says when to use --memory, --parallel, timing a
         for phrase in ("--memory", "--parallel", "queue timing", roleParagraph):
             assert phrase in text, (file, phrase)
 
+with case("M9: agents may swap their idle parts up to agentsSwap; jobs, brokers and the preparation of a copy may not") as afterwards:
+    swapOf = lambda unit: machine.succeed(asUser(f"systemctl --user show -p MemorySwapMax --value {shlex.quote(unit)}")).strip()
+    allowed = str(128 * 2**20)
+    assert swapOf("workers.slice") == allowed, swapOf("workers.slice")
+    assert swapOf("workers-agents.slice") == allowed, swapOf("workers-agents.slice")
+    for unit in ("workers-jobs.slice", "workers-timing.slice", "workers-brokers.slice"):
+        assert swapOf(unit) == "0", (unit, swapOf(unit))
+    # A running session's own scope allows the same; its broker's does not
+    background(worker("m9", "touch $WORKER_SCRATCH/m9-up; until [ -e $WORKER_SCRATCH/m9-end ]; do sleep 0.2; done"), "/tmp/m9.log")
+    afterwards.append(lambda: machine.succeed(asUser(f"touch {scratch('m9')}/m9-end")))
+    machine.wait_until_succeeds(asUser(f"test -e {scratch('m9')}/m9-up"), timeout=60)
+    assert swapOf("worker:alpha:b1:m9.scope") == allowed, swapOf("worker:alpha:b1:m9.scope")
+    assert swapOf("broker-worker:alpha:b1:m9.service") == "0", swapOf("broker-worker:alpha:b1:m9.service")
+
 assert failures == [], "\n".join(failures)

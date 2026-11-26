@@ -106,6 +106,7 @@ let
       #   helper: the command that creates and mounts a worker's datasets (ZFS), or null for plain folders
       #   tmpfsBytes: the sizes of the sandbox's folders in memory, { tmp, home, run, shm }
       #   agentMemory: the memory limit of the agent's own scope
+      #   agentsSwap: the swap that the agent's own scope may use, as all agents together may
       #   start: the program that starts the sandbox's broker and then the sandbox
       #   supervise: the program that keeps pi's terminal and re-enters this launcher after approval
       #   prepare: the program that makes a worker's copy of the project, inside its sandbox
@@ -1022,7 +1023,7 @@ let
                       "''${#restartArguments[@]}" "''${restartArguments[@]}" -- \
                       systemd-run --user --scope --quiet --collect --expand-environment=no --unit="$unit" --slice=workers-agents.slice \
                       --description="Sandbox of ${name}: $unit" \
-                      -p MemoryMax=${workers.agentMemory} -p MemorySwapMax=0 -p OOMPolicy=continue \
+                      -p MemoryMax=${workers.agentMemory} -p MemorySwapMax=${workers.agentsSwap} -p OOMPolicy=continue \
                       -- ${workers.start} ${openChecked} bwrap "''${view[@]}" --chdir "$workdir" \
                       --ro-bind "$runtimeState/socket" /run/worker --setenv WORKER_QUEUE_SOCKET /run/worker/queue.sock "''${agentControl[@]}" \
                       -- ${command} "''${approvalArguments[@]}" "''${promptArguments[@]}" "$@"
@@ -1033,7 +1034,7 @@ let
             }
             exec systemd-run --user --scope --quiet --collect --expand-environment=no --unit="$unit" --slice=workers-agents.slice \
               --description="Sandbox of ${name}: $unit" \
-              -p MemoryMax=${workers.agentMemory} -p MemorySwapMax=0 -p OOMPolicy=continue \
+              -p MemoryMax=${workers.agentMemory} -p MemorySwapMax=${workers.agentsSwap} -p OOMPolicy=continue \
               -- ${workers.start} ${openChecked} bwrap "''${view[@]}" --chdir "$workdir" \
               --ro-bind "$runtimeState/socket" /run/worker --setenv WORKER_QUEUE_SOCKET /run/worker/queue.sock \
               -- ${command} "''${promptArguments[@]}" "$@"

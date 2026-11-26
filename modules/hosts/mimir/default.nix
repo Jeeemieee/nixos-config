@@ -37,10 +37,13 @@ in
     # Agent workers get their folders and scratch areas in the two datasets that nixos.disk declares for them (docs/WORKERS.md)
     hostSpec.workers = {
       user = "jeeemieee";
-      # 31 GiB: 4 for ZFS's cache, 8 for the desktop, 1 for the kernel leave 18 for the workers
-      totalMemory = "18G";
-      # The user's numbers: every pi session counts as an agent, and jobs keep at least 12 GiB
-      agentsMemory = "6G";
+      # 31 GiB: 4 for ZFS's cache, 6 for the desktop (which may swap), 1 for the kernel leave 20 for the workers
+      totalMemory = "20G";
+      # The user's numbers: every pi session counts as an agent, and jobs keep 12 GiB
+      # About 17 sessions of 0.5 GB each outgrew 6 GiB on 2026-11-26 and the kernel stopped running sessions
+      agentsMemory = "8G";
+      # Idle sessions move to swap instead of being stopped; jobs never swap
+      agentsSwap = "8G";
       agentMemory = "3G";
       # Yield contended processors to the desktop: its default weight 100 gets five shares for the workers' one
       processorWeight = 20;
