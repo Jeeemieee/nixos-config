@@ -17,6 +17,8 @@
         totalMemory = "5G";
         agentsMemory = "3G";
         agentMemory = "2G";
+        # The jobs' budget here is 5G - 3G = 2G, below the default of 3G for an acceptance job
+        jobMemory.acceptance = "2G";
       };
 
       # A test VM, removed once the laptop has migrated; everything shared with the laptop is in nixos.workstation

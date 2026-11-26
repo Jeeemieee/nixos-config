@@ -1,6 +1,7 @@
 # The queue, as a worker sees it: hands a command to this sandbox's broker and waits for it (see docs/WORKERS.md)
-#   queue run -- <command...>             one of the machine's slots
+#   queue run -- <command...>             one of the machine's slots, and its mode's default reservation of memory
 #   queue run --parallel -- <command...>  also the parallel token, for a command that runs concurrent processes itself
+#   queue run --memory <size> -- ...      reserves that much of the jobs' memory instead, such as 6G; also for timing and acceptance
 #   queue timing -- <command...>          one timing job at a time, alone on the timing cores
 #   queue exclusive -- <command...>       the whole machine: waits until no queued job runs
 #   queue acceptance                      an implementer: the tests that were approved with its intent, taken from the project,
@@ -16,7 +17,15 @@ import struct
 import sys
 from typing import Annotated
 
-USAGE = "usage: queue run [--parallel] -- <command...>, queue timing -- <command...>, queue exclusive -- <command...>, queue acceptance [--all], or queue status"
+USAGE = (
+    "usage: queue run [--parallel] [--memory <size>] -- <command...>, queue timing [--memory <size>] -- <command...>,"
+    " queue exclusive -- <command...>, queue acceptance [--all] [--memory <size>], or queue status"
+)
+# A size as the machine's settings write it: a whole number, then optionally K, M, G or T, each 1024 times the one before
+SIZE = re.compile(r"([1-9][0-9]*)([KMGT]?)")
+FACTORS = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
+# The options of each mode, before its command
+OPTIONS = {"run": ("--parallel", "--memory"), "timing": ("--memory",), "exclusive": ("--memory",), "acceptance": ("--all", "--memory"), "status": ()}
 
 
 def fail(
@@ -32,17 +41,26 @@ def main():
     if not _arguments_ or (_arguments_[0] not in ("run", "timing", "exclusive", "acceptance", "status")):
         fail(USAGE)
     _mode_ = _arguments_.pop(0)
-    if (_mode_ == "run") and _arguments_ and (_arguments_[0] == "--parallel"):
+    _options_ = []
+    _memory_ = None
+    while _arguments_ and (_arguments_[0] in OPTIONS[_mode_]):
+        _options_.append(_arguments_.pop(0))
+        if (_options_[-1] == "--memory"):
+            if (_mode_ == "exclusive"):
+                fail("an exclusive job reserves the jobs' whole memory budget and takes no --memory; a job that needs memory but not a quiet machine runs with queue run --memory <size>")
+            _size_ = SIZE.fullmatch(_arguments_.pop(0)) if _arguments_ else None
+            if (_size_ is None):
+                fail("--memory takes a size: a whole number above 0, then optionally K, M, G or T, such as 6G; nothing was run")
+            _memory_ = int(_size_.group(1)) * FACTORS[_size_.group(2)]
+    if ("--parallel" in _options_):
         _mode_ = "run-parallel"
-        _arguments_.pop(0)
     if (_mode_ == "acceptance"):
         # What an acceptance run runs is not this command's to say
-        if _arguments_ and (_arguments_ != ["--all"]):
+        if _arguments_:
             fail(USAGE)
         if os.environ.get("WORKER_JOB"):
             fail("an acceptance run is started from the worker's session, not from inside a job; nothing was run")
-        _mode_ = "acceptance-all" if _arguments_ else "acceptance"
-        _arguments_ = []
+        _mode_ = "acceptance-all" if ("--all" in _options_) else "acceptance"
     if _arguments_ and (_arguments_[0] == "--"):
         _arguments_.pop(0)
     if (_mode_ not in ("status", "acceptance", "acceptance-all")) and not _arguments_:
@@ -67,7 +85,10 @@ def main():
     _left_ = sorted(set(os.environ) - set(_environment_))
     if _left_:
         print(f"queue: not passed to the job, because their names are not plain variable names: {', '.join(_left_)[:300]}", file=sys.stderr)
-    _body_ = json.dumps({"mode": _mode_, "command": _arguments_, "folder": os.getcwd(), "environment": _environment_}).encode()
+    _request_ = {"mode": _mode_, "command": _arguments_, "folder": os.getcwd(), "environment": _environment_}
+    if (_memory_ is not None):
+        _request_["memory"] = _memory_
+    _body_ = json.dumps(_request_).encode()
     _message_ = struct.pack(">I", len(_body_)) + _body_
     # The descriptors travel with the first part; the rest of a long request follows
     _sent_ = socket.send_fds(_connection_, [_message_[:32768]], [0, 1, 2])

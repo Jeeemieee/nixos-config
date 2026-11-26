@@ -26,6 +26,8 @@ MODES = ("run", "run-parallel", "timing", "exclusive", "acceptance", "acceptance
 # The modes whose command is not the request's: the broker takes it from the approval and from the project (see _acceptance)
 ACCEPTANCE = ("acceptance", "acceptance-all")
 FIELDS = {"mode", "command", "folder", "environment"}
+# A job's memory, in bytes, is the one field a request may leave out: then the job reserves its mode's default
+MEMORY_MODES = ("run", "run-parallel", "timing", "acceptance", "acceptance-all")
 POLL_SECONDS = 0.5
 # A name of the environment that can never be read as an option, and the one character that ends a word where words are separated by it
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -35,6 +37,12 @@ NUL = "\0"
 
 class Refused(Exception):
     """A request that is not run, with the reason for the client"""
+
+
+def mebibytes(
+    size: Annotated[int, "A number of bytes"],
+):
+    return f"{size / 2**20:g} MiB"
 
 
 class Broker:
@@ -148,7 +156,13 @@ class Broker:
                 with self.lock:
                     self.counter += 1
                     _number_ = self.counter
-                    self.requests[_number_] = {"mode": _request_["mode"], "state": "waiting", "since": int(time.time()), "command": " ".join(_request_["command"])[:4096]}
+                    self.requests[_number_] = {
+                        "mode": _request_["mode"],
+                        "state": "waiting",
+                        "since": int(time.time()),
+                        "command": " ".join(_request_["command"])[:4096],
+                        "memory": self._reservation(_request_) * self.config["memoryUnit"],
+                    }
                     self._publish()
                 _answer_ = self._run(connection, _request_, _descriptors_, _number_)
             finally:
@@ -200,8 +214,8 @@ class Broker:
                 raise Refused("the request is not JSON")
 
             # A closed format: exactly these fields, of exactly these kinds
-            if not isinstance(_request_, dict) or (set(_request_) != FIELDS):
-                raise Refused(f"a request has exactly the fields {', '.join(sorted(FIELDS))}")
+            if not isinstance(_request_, dict) or (set(_request_) - {"memory"} != FIELDS):
+                raise Refused(f"a request has exactly the fields {', '.join(sorted(FIELDS))}, and memory if it names a size")
             _command_, _environment_ = _request_["command"], _request_["environment"]
             if (_request_["mode"] not in MODES):
                 raise Refused(f"unknown mode; the modes are {', '.join(MODES)}")
@@ -230,6 +244,16 @@ class Broker:
                     raise Refused("an acceptance run takes no command: what it runs is the approved tests, by the project's own command")
             elif (_request_["mode"] != "status") and not _command_:
                 raise Refused("there is no command to run")
+            # A size within the jobs' budget, for a job that reserves memory of its own; a larger one could never start
+            if ("memory" in _request_):
+                _memory_ = _request_["memory"]
+                if (type(_memory_) is not int) or (_memory_ <= 0):
+                    raise Refused("the memory is a number of bytes above 0")
+                if (_request_["mode"] not in MEMORY_MODES):
+                    raise Refused(f"a '{_request_['mode']}' request names no memory; an exclusive job reserves the jobs' whole budget")
+                _budget_ = self.config["memoryUnits"] * self.config["memoryUnit"]
+                if (self._reservation(_request_) > self.config["memoryUnits"]):
+                    raise Refused(f"{mebibytes(_memory_)} is more than the jobs' whole memory budget of {mebibytes(_budget_)} (hostSpec.workers.jobsMemory); nothing was run")
             return _request_, _descriptors_
         except BaseException:
             # Whatever the failure, the client's descriptors are closed here: the caller never got them
@@ -803,20 +827,120 @@ class Broker:
         connection: Annotated[socket.socket, "The client's connection, to give up when it goes away"],
         names: Annotated[list, "Lock files of which one is enough"],
         shared: Annotated[bool, "Shared instead of exclusive"] = False,
+        deadline: Annotated[float, "A time of time.monotonic() after which it gives up and returns nothing; none: no limit"] = None,
     ):
         """Wait for one of the lock files; the kernel drops the lock when this process ends, however it ends"""
-        _kind_ = (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
         while True:
             for _name_ in names:
-                _descriptor_ = os.open(os.path.join(self.config["locks"], _name_), os.O_RDONLY)
-                try:
-                    fcntl.flock(_descriptor_, _kind_)
+                _descriptor_ = self._try(_name_, shared)
+                if (_descriptor_ is not None):
                     return _descriptor_
-                except BlockingIOError:
-                    os.close(_descriptor_)
+            if (deadline is not None) and (time.monotonic() >= deadline):
+                return None
             if self._gone(connection):
                 raise Refused("the client went away while waiting")
             time.sleep(POLL_SECONDS)
+
+    def _try(
+        self,
+        name: Annotated[str, "A lock file of the queue"],
+        shared: Annotated[bool, "Shared instead of exclusive"] = False,
+    ):
+        """The lock file, held, if it is free now; nothing if it is not"""
+        _descriptor_ = os.open(os.path.join(self.config["locks"], name), os.O_RDONLY)
+        try:
+            fcntl.flock(_descriptor_, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+            return _descriptor_
+        except BlockingIOError:
+            os.close(_descriptor_)
+            return None
+
+    def _reservation(
+        self,
+        request: Annotated[dict, "A checked request of a job"],
+    ):
+        """How many memory units the job holds while it runs: the whole budget for an exclusive job, else the request's size or its mode's default, rounded up"""
+        if (request["mode"] == "exclusive"):
+            return self.config["memoryUnits"]
+        _size_ = request.get("memory", self.config["jobMemory"][request["mode"]])
+        return -(-_size_ // self.config["memoryUnit"])
+
+    def _memory(
+        self,
+        connection: Annotated[socket.socket, "The client's connection, to give up when it goes away"],
+        units: Annotated[int, "How many memory units the job reserves"],
+    ):
+        """Hold that many memory units. A job takes all of them at once or none, so that no waiting job holds part of the budget.
+        One that has waited memoryWaitSeconds takes the gate: no new job takes units then, and it gathers them as they come free.
+        It holds the gate at most as long again; then it gives back the gate and the units, and is refused"""
+        _wait_ = self.config["memoryWaitSeconds"]
+        _since_ = time.monotonic()
+        _gate_ = None
+        _gathered_ = []
+        try:
+            while True:
+                if (_gate_ is None):
+                    # One attempt for all units, unless a job that waited too long gathers its own
+                    _turn_ = self._try("memory-gate", shared=True)
+                    if (_turn_ is not None):
+                        _gathered_ = self._gather(units, [])
+                        os.close(_turn_)
+                        if (len(_gathered_) == units):
+                            return _gathered_
+                        for _descriptor_ in _gathered_:
+                            os.close(_descriptor_)
+                        _gathered_ = []
+                    if ((time.monotonic() - _since_) >= _wait_):
+                        _gate_ = self._try("memory-gate")
+                        _front_ = time.monotonic()
+                else:
+                    _gathered_ = self._gather(units, _gathered_)
+                    if (len(_gathered_) == units):
+                        return _gathered_
+                    if ((time.monotonic() - _front_) >= _wait_):
+                        _others_ = self._memoryTaken() - len(_gathered_)
+                        raise Refused(
+                            f"{mebibytes(units * self.config['memoryUnit'])} of job memory did not become free: the job waited {_wait_} seconds, then {_wait_} more"
+                            f" while new jobs reserved none (memoryWaitSeconds), and other jobs still hold {mebibytes(_others_ * self.config['memoryUnit'])} reserved"
+                            f" of the {mebibytes(self.config['memoryUnits'] * self.config['memoryUnit'])} budget. It gave back the gate and what it had gathered;"
+                            " ask again when those jobs have ended (queue status shows them)"
+                        )
+                if self._gone(connection):
+                    raise Refused("the client went away while waiting for memory")
+                time.sleep(POLL_SECONDS)
+        except BaseException:
+            for _descriptor_ in _gathered_:
+                os.close(_descriptor_)
+            raise
+        finally:
+            if (_gate_ is not None):
+                os.close(_gate_)
+
+    def _gather(
+        self,
+        units: Annotated[int, "How many memory units the job needs"],
+        held: Annotated[list, "The descriptors of the units it holds already"],
+    ):
+        """Add free memory units to those held, up to the number needed; a unit that this job holds already is not free either"""
+        _held_ = list(held)
+        for _name_ in self._numbered("memory"):
+            if (len(_held_) >= units):
+                break
+            _descriptor_ = self._try(_name_)
+            if (_descriptor_ is not None):
+                _held_.append(_descriptor_)
+        return _held_
+
+    def _memoryTaken(self):
+        """How many memory units are held now, by any job of the machine"""
+        _taken_ = 0
+        for _name_ in self._numbered("memory"):
+            _descriptor_ = self._try(_name_)
+            if (_descriptor_ is None):
+                _taken_ += 1
+            else:
+                os.close(_descriptor_)
+        return _taken_
 
     def _numbered(
         self,
@@ -839,16 +963,26 @@ class Broker:
         try:
             ## Step 1. Wait for the slot, as the mode asks
             if (_mode_ == "exclusive"):
-                # Block new jobs, then wait until every running job has finished
-                _held_.append(self._lock(connection, ["turnstile"]))
-                _held_.append(self._lock(connection, ["heavy"]))
-                _held_.append(self._lock(connection, ["timing"]))
+                # Block new jobs, wait until every running job has finished, and take the whole memory budget: within its time, or
+                # it gives the turnstile back and is refused
+                _wait_ = self.config["exclusiveWaitSeconds"]
+                _deadline_ = time.monotonic() + _wait_
+                for _name_ in ["turnstile", "heavy", "timing", *self._numbered("memory")]:
+                    _descriptor_ = self._lock(connection, [_name_], deadline=_deadline_)
+                    if (_descriptor_ is None):
+                        raise Refused(
+                            f"the machine did not empty within {_wait_} seconds (exclusiveWaitSeconds), so the exclusive job did not start and gave the"
+                            " turnstile back. Exclusive is for work that must have the machine to itself; work that only needs memory runs beside"
+                            " others with queue run --memory <size>"
+                        )
+                    _held_.append(_descriptor_)
             elif (_mode_ == "timing"):
                 # Queue behind a waiting exclusive job, share the machine with other jobs, one timing job at a time
                 _turnstile_ = self._lock(connection, ["turnstile"])
                 _held_.append(self._lock(connection, ["heavy"], shared=True))
                 os.close(_turnstile_)
                 _held_.append(self._lock(connection, ["timing"]))
+                _held_ += self._memory(connection, self._reservation(request))
             else:
                 # Wait for this sandbox's allowance before taking any machine-wide token or slot
                 while not self.slots.acquire(timeout=POLL_SECONDS):
@@ -862,6 +996,8 @@ class Broker:
                 _turnstile_ = self._lock(connection, ["turnstile"])
                 _held_.append(self._lock(connection, ["heavy"], shared=True))
                 os.close(_turnstile_)
+                # Its memory after its slot, all at once (see _memory)
+                _held_ += self._memory(connection, self._reservation(request))
 
             ## Step 2. A timing job runs only while everything else of the user is off the timing cores
             if (_mode_ == "timing") and self.config["timingCpus"]:
@@ -887,6 +1023,9 @@ class Broker:
         queued: Annotated[float, "When the request arrived"],
     ):
         _mode_ = request["mode"]
+        # The memory it holds is its limit; read before an acceptance run's request replaces the client's
+        _reserved_ = self._reservation(request) * self.config["memoryUnit"]
+        _asked_ = ("memory" in request)
         # An acceptance run: the command, the folder and the environment are the tools', not the request's
         _acceptance_ = {}
         if (_mode_ in ACCEPTANCE):
@@ -909,6 +1048,7 @@ class Broker:
                 "folder": request["folder"],
                 "start": datetime.datetime.fromtimestamp(_started_).astimezone().isoformat(timespec="seconds"),
                 "waited_s": round(_started_ - queued),
+                "memory_reserved": _reserved_,
                 "output": _log_,
                 "commit": self._commit(),
                 "state": "started",
@@ -942,6 +1082,8 @@ class Broker:
             # Without a description systemd writes the whole command line into the journal, the request's environment with it
             _scope_ += [f"--description=Queued job {number} of {self.unit}"]
             _scope_ += ["-p", f"BindsTo={_service_}", "-p", f"After={_service_}", "-p", "OOMPolicy=continue"]
+            # The kernel holds the job to the memory it reserved, so that it cannot take what other jobs reserved
+            _scope_ += ["-p", f"MemoryMax={_reserved_}"]
             # The kernel limits the whole job, including every child; asking for more threads cannot enlarge its share
             if (_mode_ in ("run", *ACCEPTANCE)):
                 _scope_ += ["-p", f"CPUQuota={100 * self.config['jobProcessors']}%"]
@@ -983,7 +1125,7 @@ class Broker:
                 _halted_ = (subprocess.run([self.config["systemctl"], "--user", "stop", f"{_unit_}.scope"], check=False, stderr=subprocess.DEVNULL).returncode == 0)
             time.sleep(0.2)
         # What the job's resource group said at its end: the highest memory, and the processes that the kernel stopped for memory
-        _peak_, _stops_ = self._measured(_measure_)
+        _peak_, _stops_, _limited_ = self._measured(_measure_)
         _status_ = _process_.returncode if (_process_.returncode >= 0) else (128 - _process_.returncode)
         _stopped_ = _stopped_ or (self.stopping.is_set() and (_status_ != 0))
 
@@ -1003,6 +1145,10 @@ class Broker:
         )
         # The job ran, so the client gets its status whatever happens here; what else there is to say goes beside it
         _notes_ = [f"the job was stopped after {_limit_} seconds, the time limit of '{_mode_}' jobs on this machine"] if _late_ else []
+        # A stop at its own limit is the job's reservation being too small, and the worker can change that
+        if _stops_ and _limited_:
+            _source_ = "the size it asked for" if _asked_ else f"the default of '{_mode_}' jobs"
+            _notes_.append(f"the job was stopped for memory at its reservation of {mebibytes(_reserved_)} ({_source_}); ask for more with --memory <size>, such as --memory 4G")
         try:
             self._record(_record_)
         except OSError as _error_:
@@ -1048,14 +1194,14 @@ class Broker:
         self,
         path: Annotated[str, "The file that the job's first program outside its sandbox wrote at the job's end"],
     ):
-        """The job's highest memory and its processes stopped for memory; nothing for a job that was stopped before it could say"""
+        """The job's highest memory, its processes stopped for memory, and whether it reached its own limit; nothing for a job that was stopped before it could say"""
         try:
             with open(path) as _file_:
                 _words_ = _file_.read(200).split()
             os.unlink(path)
-            return int(_words_[0]), int(_words_[1])
+            return int(_words_[0]), int(_words_[1]), (int(_words_[2]) > 0)
         except (OSError, ValueError, IndexError):
-            return None, 0
+            return None, 0, False
 
     def _publish(self):
         """Write down which requests wait and run, as a new file put in place by a rename; called with the lock held"""
@@ -1147,6 +1293,9 @@ class Broker:
     def _status(self):
         _lines_ = []
         for _name_ in sorted(os.listdir(self.config["locks"])):
+            # The memory units are counted below, not listed
+            if _name_.startswith("memory"):
+                continue
             _descriptor_ = os.open(os.path.join(self.config["locks"], _name_), os.O_RDONLY)
             try:
                 fcntl.flock(_descriptor_, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1159,6 +1308,22 @@ class Broker:
             _lines_.append("timing cores: reserved (everything but timing jobs is kept off them until a timing job ends)")
         else:
             _lines_.append("timing cores: shared")
+        _unit_ = self.config["memoryUnit"]
+        _budget_ = self.config["memoryUnits"] * _unit_
+        _taken_ = self._memoryTaken() * _unit_
+        _lines_.append(f"job memory: {mebibytes(_taken_)} reserved, {mebibytes(_budget_ - _taken_)} free of {mebibytes(_budget_)} (in units of {mebibytes(_unit_)})")
+        _gate_ = self._try("memory-gate")
+        if (_gate_ is None):
+            _lines_.append("memory gate: held (a job that waited too long gathers its memory; new jobs reserve none meanwhile)")
+        else:
+            os.close(_gate_)
+            _lines_.append("memory gate: free")
+        _defaults_ = self.config["jobMemory"]
+        _lines_.append(f"default reservations: run {mebibytes(_defaults_['run'])}, run --parallel {mebibytes(_defaults_['run-parallel'])}, timing {mebibytes(_defaults_['timing'])}, acceptance {mebibytes(_defaults_['acceptance'])}")
+        with self.lock:
+            _requests_ = sorted(self.requests.items())
+        for _number_, _entry_ in _requests_:
+            _lines_.append(f"job {_number_}: {_entry_['mode']}, {_entry_['state']}, {mebibytes(_entry_['memory'])}")
         _lines_.append(f"this sandbox: {self.active} of {self.config['maxRequests']} requests waiting or running")
         return "\n".join(_lines_)
 

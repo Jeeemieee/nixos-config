@@ -65,6 +65,23 @@ in
       python = "${pkgs.python3}/bin/python3 -I";
       # The largest text of an agent's or a manager's that a tool reads as a whole: a task file, an intent form
       maxTextBytes = 256 * 1024;
+      # A size as systemd reads it, in bytes: a number, then optionally K, M, G or T, each 1024 times the one before
+      bytes =
+        size:
+        let
+          parts = builtins.match "([0-9]+)([KMGT]?)" size;
+          factor = {
+            "" = 1;
+            K = 1024;
+            M = 1024 * 1024;
+            G = 1024 * 1024 * 1024;
+            T = 1024 * 1024 * 1024 * 1024;
+          };
+        in
+        if parts == null then
+          throw "hostSpec.workers: '${size}' is no size of the form <number>[K|M|G|T]; the queue's memory lane needs a number of bytes"
+        else
+          lib.toInt (builtins.head parts) * factor.${builtins.elemAt parts 1};
       # The Python sources are checked when the system is built
       checked =
         file:
@@ -97,6 +114,8 @@ in
         {
           ${pkgs.coreutils}/bin/cat "$group/memory.peak"
           ${pkgs.gawk}/bin/awk '$1 == "oom_kill" { print $2 }' "$group/memory.events"
+          # (how often the group reached its own limit: a stop at the whole workers' limit is counted in their group, not here)
+          ${pkgs.gawk}/bin/awk '$1 == "oom" { print $2 }' "$group/memory.events"
         } > "$file" 2> /dev/null
         exit "$status"
       '';
@@ -193,7 +212,20 @@ in
             maxSlots
             jobProcessors
             maxRunSeconds
+            memoryWaitSeconds
+            exclusiveWaitSeconds
             ;
+          # The jobs' memory: so many lock files of one unit each; a job holds as many as its reservation rounds up to
+          memoryUnit = bytes cfg.memoryUnit;
+          inherit memoryUnits;
+          # A job's reservation when its request names none, by the broker's mode
+          jobMemory = {
+            run = bytes cfg.jobMemory.run;
+            run-parallel = bytes cfg.jobMemory.parallel;
+            timing = bytes cfg.jobMemory.timing;
+            acceptance = bytes cfg.jobMemory.acceptance;
+            acceptance-all = bytes cfg.jobMemory.acceptance;
+          };
           allCpus = lib.concatStringsSep "," (
             builtins.filter (set: set != "") [
               cfg.timingCpus
@@ -320,13 +352,18 @@ in
 
       # The slots of the queue: empty files of root's, in memory. A broker holds a slot by a file lock, which needs no write access and
       # which the kernel drops when the broker ends; a reboot starts with new files
+      # The jobs' memory budget is held the same way, in units: a job waits until it can hold all the units of its reservation
+      memoryUnits = bytes cfg.jobsMemory / bytes cfg.memoryUnit;
       lockFiles =
         map (index: "slot${toString index}") (lib.range 1 cfg.slots)
         ++ map (index: "parallel${toString index}") (lib.range 1 cfg.parallelTokens)
+        ++ map (index: "memory${toString index}") (lib.range 1 memoryUnits)
         ++ [
           "timing"
           "turnstile"
           "heavy"
+          # Held by a job that has waited memoryWaitSeconds for its memory: new jobs then take none until it has its own
+          "memory-gate"
         ];
     in
     {
@@ -433,6 +470,50 @@ in
           example = "6G";
           description = "Memory limit of one agent's sandbox, its folders in memory included. A queued job is not in it.";
         };
+        jobsMemory = lib.mkOption {
+          type = lib.types.str;
+          default =
+            let
+              left = bytes cfg.totalMemory - bytes cfg.agentsMemory;
+            in
+            if left > 0 then
+              "${toString (left / 1024)}K"
+            else
+              throw "hostSpec.workers: agentsMemory leaves no part of totalMemory to the jobs; set jobsMemory";
+          defaultText = lib.literalMD "`totalMemory` minus `agentsMemory`: what the agents can never take from the jobs";
+          description = "The jobs' memory budget: the sum of the reservations of all queued jobs that run at once. A job waits until its reservation is unreserved; a larger request than the whole budget is refused.";
+        };
+        memoryUnit = lib.mkOption {
+          type = lib.types.str;
+          default = "256M";
+          description = "The step in which the budget is reserved: a reservation is rounded up to whole units, and the budget down.";
+        };
+        jobMemory =
+          lib.mapAttrs
+            (
+              mode: size:
+              lib.mkOption {
+                type = lib.types.str;
+                default = size;
+                description = "The memory that a `${mode}` job reserves when it names none with --memory. The job is stopped beyond it.";
+              }
+            )
+            {
+              run = "1G";
+              parallel = "2G";
+              timing = "512M";
+              acceptance = "3G";
+            };
+        memoryWaitSeconds = lib.mkOption {
+          type = lib.types.ints.positive;
+          default = 300;
+          description = "After waiting this long for its memory, a job takes the memory gate: new jobs reserve nothing until it has its own. It holds the gate at most as long again; then it gives back the gate and what it gathered, and is refused.";
+        };
+        exclusiveWaitSeconds = lib.mkOption {
+          type = lib.types.ints.positive;
+          default = 600;
+          description = "How long a `queue exclusive` job waits for the machine to empty. Then it gives the turnstile back and is refused.";
+        };
         agentsCpuQuota = lib.mkOption {
           type = lib.types.str;
           default = "400%";
@@ -509,6 +590,17 @@ in
           {
             assertion = (cfg.timingCpus == "") == (cfg.workCpus == "");
             message = "hostSpec.workers: timingCpus and workCpus are set together or not at all";
+          }
+          # A budget without a unit, or a default that no job could get, would refuse every job, or every job of a mode
+          {
+            assertion = memoryUnits >= 1;
+            message = "hostSpec.workers: jobsMemory (${cfg.jobsMemory}) is smaller than one memoryUnit (${cfg.memoryUnit})";
+          }
+          {
+            assertion = lib.all (size: bytes size <= memoryUnits * bytes cfg.memoryUnit) (
+              lib.attrValues cfg.jobMemory
+            );
+            message = "hostSpec.workers: a jobMemory default is larger than the jobs' budget jobsMemory (${cfg.jobsMemory}); every job of that mode would be refused";
           }
           # Refuse a missing text instead of starting workers of that role without their instructions
           {
@@ -772,6 +864,19 @@ in
             pyflakes ${../../workers/test-access.py}
             cp ${../../workers/test-access.py} "$out"
           '';
+      # The memory lane held neutral in the checks that test something else (workers-memory tests the lane): a job's own limit is
+      # the machine's whole total, so no job is stopped earlier than before, and the budget holds one job in each slot and the timing
+      # job, so no job waits for memory that did not wait before. Sizes in MiB
+      neutralMemory = total: jobs: {
+        jobsMemory = "${toString (total * jobs)}M";
+        memoryUnit = "64M";
+        jobMemory = lib.genAttrs [
+          "run"
+          "parallel"
+          "timing"
+          "acceptance"
+        ] (_: "${toString total}M");
+      };
       # Inside a build on a host without hardware virtualisation the test machines are emulated and many times slower; the
       # test driver's own limit of an hour is too short there
       emulatedTimeout = 6 * 3600;
@@ -813,6 +918,7 @@ in
               workCpus = "1-3";
               totalMemory = "640M";
               agentsMemory = "384M";
+              inherit (neutralMemory 640 3) jobsMemory memoryUnit jobMemory;
               agentMemory = "256M";
               agentsCpuQuota = "150%";
               processorWeight = 20;
@@ -836,6 +942,67 @@ in
         + builtins.readFile ../../workers/test-queue.py;
       };
 
+      # The queue's memory lane in a virtual machine: reservations within the jobs' budget, the gate against starvation, the
+      # bounded wait of an exclusive job, and the role texts that say when to use which mode
+      # Run it with KVM, outside the Nix sandbox: nix build .#checks.x86_64-linux.workers-memory.driver && ./result/bin/nixos-test-driver
+      checks.workers-memory = pkgs.testers.runNixOSTest {
+        name = "workers-memory";
+        skipTypeCheck = true;
+        nodes.machine =
+          { config, pkgs, ... }:
+          {
+            imports = [ topLevel.flake.modules.nixos.workers ];
+            virtualisation = {
+              memorySize = 2048;
+              cores = 4;
+            };
+            # NixOS test machines panic on every out-of-memory kill, also one inside a memory limit; a normal system (0) does not
+            boot.kernel.sysctl."vm.panic_on_oom" = 0;
+            users.users.${user} = {
+              isNormalUser = true;
+              uid = 1000;
+              linger = true;
+            };
+            # Four slots for three sandboxes' jobs at once; the jobs' budget is 1G - 512M = 512 MiB, in units of 32 MiB, with
+            # defaults small enough for several jobs and waits short enough for a test
+            hostSpec.workers = {
+              inherit user;
+              roleFiles = standInRoles;
+              slots = 4;
+              maxSlots = 2;
+              jobProcessors = 1;
+              totalMemory = "1G";
+              agentsMemory = "512M";
+              agentMemory = "256M";
+              memoryUnit = "32M";
+              jobMemory = {
+                run = "64M";
+                parallel = "128M";
+                timing = "64M";
+                acceptance = "128M";
+              };
+              memoryWaitSeconds = 15;
+              exclusiveWaitSeconds = 15;
+              tmpfsMiB = {
+                tmp = 64;
+                home = 32;
+                run = 8;
+                shm = 16;
+              };
+            };
+            environment.systemPackages = [
+              (standIn config)
+              pkgs.git
+              pkgs.python3
+            ];
+          };
+        globalTimeout = emulatedTimeout;
+        testScript = ''
+          user = "${user}"
+        ''
+        + builtins.readFile ../../workers/test-memory.py;
+      };
+
       # The git paths in a virtual machine, on plain folders: copies, merging in the manager's copy, what the user takes, hostile copies
       # Run it with KVM, outside the Nix sandbox: nix build .#checks.x86_64-linux.workers-git.driver && ./result/bin/nixos-test-driver
       checks.workers-git = pkgs.testers.runNixOSTest {
@@ -855,6 +1022,7 @@ in
               roleFiles = standInRoles;
               totalMemory = "1G";
               agentsMemory = "768M";
+              inherit (neutralMemory 1024 6) jobsMemory memoryUnit jobMemory;
               agentMemory = "512M";
               # Short, so that the test reaches them
               questionSeconds = 15;
@@ -959,6 +1127,7 @@ in
               roleFiles = standInRoles;
               totalMemory = "1G";
               agentsMemory = "768M";
+              inherit (neutralMemory 1024 6) jobsMemory memoryUnit jobMemory;
               agentMemory = "512M";
             };
             environment.systemPackages = [
@@ -1072,6 +1241,7 @@ in
               roleFiles = standInRoles;
               totalMemory = "1G";
               agentsMemory = "768M";
+              inherit (neutralMemory 1024 6) jobsMemory memoryUnit jobMemory;
               agentMemory = "512M";
             };
             environment.systemPackages = [
@@ -1141,6 +1311,7 @@ in
               roleFiles = standInRoles;
               totalMemory = "1G";
               agentsMemory = "768M";
+              inherit (neutralMemory 1024 6) jobsMemory memoryUnit jobMemory;
               agentMemory = "512M";
               # Small only in this VM, so the bundle refusal is practical to reach
               bundleMiB = 1;
@@ -1307,6 +1478,7 @@ in
               };
               totalMemory = "1G";
               agentsMemory = "768M";
+              inherit (neutralMemory 1024 6) jobsMemory memoryUnit jobMemory;
               agentMemory = "512M";
             };
             environment.systemPackages = [
@@ -1329,6 +1501,7 @@ in
               roleFiles = standInRoles;
               totalMemory = "1G";
               agentsMemory = "768M";
+              inherit (neutralMemory 1024 6) jobsMemory memoryUnit jobMemory;
               agentMemory = "512M";
             };
             environment.systemPackages = [

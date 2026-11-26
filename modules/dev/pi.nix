@@ -137,7 +137,7 @@ let
         '';
       };
       # A manager's stable instructions name the live broker routes, because other workers' folders are never mounted in its sandbox
-      workerRoleFiles =
+      appendedRoleFiles =
         if workers == null then
           { }
         else
@@ -159,6 +159,15 @@ let
                 'Finish the implementation and validation, then write a clear handoff and stop. Do not wait for a reviewer in the implementation session.' >> "$out"
             '';
           };
+      # Every role runs queued jobs: which of the queue's modes to use is the tools' word, appended to each role's text
+      queueRoleText = "Queued jobs reserve memory and are stopped beyond it. Without --memory a job reserves its mode's default (`queue status` shows them); a job that needs more says so, such as `queue run --memory 6G -- <command>`, and then runs beside other jobs as soon as that much is free. Use `queue run --parallel` for a command that runs concurrent processes itself, and `queue timing` for measurements of time. Use `queue exclusive` only for work that must have the machine to itself, such as tests that assert wall-clock time, the memory of the whole machine or MPI behaviour; it is refused if the machine does not empty in time. Never use `queue exclusive` to get memory: use --memory.";
+      workerRoleFiles = builtins.mapAttrs (
+        role: file:
+        pkgs.runCommand "worker-role-${role}.md" { } ''
+          cat ${file} > "$out"
+          printf '\n%s\n' ${pkgs.lib.escapeShellArg queueRoleText} >> "$out"
+        ''
+      ) appendedRoleFiles;
     in
     pkgs.writeShellApplication {
       inherit name;
