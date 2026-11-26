@@ -539,10 +539,11 @@
         # Keep network names and passphrases as placeholders filled from the decrypted environment file
         assert
           builtins.attrNames wifiProfiles == [
+            "asgard"
+            "bifrost"
             "eduroam"
-            "gebbeken"
-            "home"
-            "hotspot"
+            "fensalir"
+            "folkvangr"
           ];
         assert builtins.all
           (
@@ -551,9 +552,10 @@
             && lib.hasPrefix "$" wifiProfiles.${name}.wifi-security.psk
           )
           [
-            "gebbeken"
-            "home"
-            "hotspot"
+            "fensalir"
+            "asgard"
+            "bifrost"
+            "folkvangr"
           ];
         assert
           cfg.networking.networkmanager.ensureProfiles.environmentFiles == [ cfg.sops.secrets.wifi_env.path ];

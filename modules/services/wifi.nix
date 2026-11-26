@@ -67,9 +67,10 @@
             ipv6.method = "auto";
           };
           # Create the private pre-shared-key networks from placeholders rather than public names or passwords
-          home = pskNetwork "home" "HOME";
-          gebbeken = pskNetwork "gebbeken" "GEBBEKEN";
-          hotspot = pskNetwork "hotspot" "HOTSPOT";
+          asgard = pskNetwork "asgard" "ASGARD";
+          fensalir = pskNetwork "fensalir" "FENSALIR";
+          bifrost = pskNetwork "bifrost" "BIFROST";
+          folkvangr = pskNetwork "folkvangr" "FOLKVANGR";
         };
       };
 
