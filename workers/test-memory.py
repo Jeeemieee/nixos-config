@@ -258,7 +258,7 @@ with case("M8: every role's text says when to use --memory, --parallel, timing a
         for phrase in ("--memory", "--parallel", "queue timing", roleParagraph):
             assert phrase in text, (file, phrase)
 
-with case("M9: agents may swap their idle parts up to agentsSwap; jobs, brokers and the preparation of a copy may not") as afterwards:
+with case("M9: agents and the preparation of their copies may swap up to agentsSwap; jobs and brokers may not") as afterwards:
     swapOf = lambda unit: machine.succeed(asUser(f"systemctl --user show -p MemorySwapMax --value {shlex.quote(unit)}")).strip()
     allowed = str(128 * 2**20)
     assert swapOf("workers.slice") == allowed, swapOf("workers.slice")
@@ -271,5 +271,9 @@ with case("M9: agents may swap their idle parts up to agentsSwap; jobs, brokers 
     machine.wait_until_succeeds(asUser(f"test -e {scratch('m9')}/m9-up"), timeout=60)
     assert swapOf("worker:alpha:b1:m9.scope") == allowed, swapOf("worker:alpha:b1:m9.scope")
     assert swapOf("broker-worker:alpha:b1:m9.service") == "0", swapOf("broker-worker:alpha:b1:m9.service")
+    # Preparing a copy clones the whole history; it lasts too briefly to catch, so the launcher's own command is read
+    launcher = machine.succeed("readlink -f $(command -v worker-shell)").strip()
+    preparation = machine.succeed(f"grep -o 'Preparation of.*MemorySwapMax=[^ ]*' {launcher}")
+    assert preparation.strip().endswith("MemorySwapMax=128M"), preparation
 
 assert failures == [], "\n".join(failures)

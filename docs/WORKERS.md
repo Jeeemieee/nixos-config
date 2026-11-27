@@ -297,8 +297,8 @@ All of them are options of `hostSpec.workers`, set in one block of the host's fi
 | --- | --- | --- | --- |
 | `totalMemory` | Memory of all sandboxes and jobs together | 20G | `systemctl --user set-property --runtime workers.slice MemoryMax=22G` |
 | `agentsMemory` | Memory of all agents together, without their jobs | 8G | `systemctl --user set-property --runtime workers-agents.slice MemoryMax=10G` |
-| `agentsSwap` | Swap of all agents together, for the idle parts of their sessions; jobs, brokers and the preparation of copies never swap | 8G (default 0) | `systemctl --user set-property --runtime workers-agents.slice MemorySwapMax=12G` (and `workers.slice`) |
-| `agentMemory` | Memory of one agent's sandbox | 3G | `systemctl --user set-property --runtime worker:<project>:<branch>:<name>.scope MemoryMax=4G`, for one that runs |
+| `agentsSwap` | Swap of all agents together, for the idle parts of their sessions and the preparation of their copies; jobs and brokers never swap | 8G (default 0) | `systemctl --user set-property --runtime workers-agents.slice MemorySwapMax=12G` (and `workers.slice`) |
+| `agentMemory` | Memory of one agent's sandbox | 4G | `systemctl --user set-property --runtime worker:<project>:<branch>:<name>.scope MemoryMax=5G`, for one that runs |
 | `agentsCpuQuota` | Processor time of all agents together; 100% is one CPU | 400% | `systemctl --user set-property --runtime workers-agents.slice CPUQuota=600%` |
 | `processorWeight` | Relative share of contended processors for the whole worker group; the desktop default is 100 | 20 | `systemctl --user set-property --runtime workers.slice CPUWeight=30` |
 | `jobsMemory` | The jobs' memory budget: the reservations of all queued jobs that run at once; it may be set above the default to overcommit, and then `totalMemory` decides | `totalMemory` minus `agentsMemory` (12G) | |

@@ -469,7 +469,7 @@ in
           type = lib.types.str;
           default = "0";
           example = "8G";
-          description = "Swap that the agents together may use, so that idle sessions move to swap instead of being stopped at agentsMemory. Jobs, brokers and the preparation of copies get none, so that their limits and timings stay exact.";
+          description = "Swap that the agents together may use, so that idle sessions move to swap instead of being stopped at agentsMemory. The preparation of their copies may swap as they may. Jobs and brokers get none, so that their limits and timings stay exact.";
         };
         agentMemory = lib.mkOption {
           type = lib.types.str;

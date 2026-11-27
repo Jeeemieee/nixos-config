@@ -44,7 +44,8 @@ in
       agentsMemory = "8G";
       # Idle sessions move to swap instead of being stopped; jobs never swap
       agentsSwap = "8G";
-      agentMemory = "3G";
+      # One session's peak: preparing a copy of pyFiDiM (600 MB of history) needs about 2 GB in one git process, plus the sender
+      agentMemory = "4G";
       # Yield contended processors to the desktop: its default weight 100 gets five shares for the workers' one
       processorWeight = 20;
       # Eight jobs at once, two of them with several processes: most jobs use one processor, so five left most of the

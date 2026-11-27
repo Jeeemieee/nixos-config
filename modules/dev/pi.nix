@@ -955,9 +955,10 @@ let
           pkgs.lib.optionalString (workers != null) ''
             if [ -n "$repo" ]; then
               # The worker's copy is made inside its own view, before the agent: git never runs outside a sandbox in a folder an agent writes
-              # It runs within the agents' limits, like the agent after it
+              # It runs within the agents' limits, like the agent after it, and may swap as it may: cloning a large history needs
+              # about 2 GB at its peak, for example pyFiDiM's 600 MB on 2026-11-26
               systemd-run --user --scope --quiet --collect --expand-environment=no --unit="prepare-$unit" --slice=workers-agents.slice \
-                --description="Preparation of $unit" -p MemoryMax=${workers.agentMemory} -p MemorySwapMax=0 \
+                --description="Preparation of $unit" -p MemoryMax=${workers.agentMemory} -p MemorySwapMax=${workers.agentsSwap} \
                 -- ${openChecked} bwrap "''${view[@]}" "''${prepareOnly[@]}" --chdir "$folder" \
                 -- ${workers.prepare} "$role" "$project" "$branch" "$workerName" "''${reviewedCopies[@]}" "''${managerCopies[@]}" 9>&- \
                 || deny "the worker's copy of $project could not be made in $repo"
