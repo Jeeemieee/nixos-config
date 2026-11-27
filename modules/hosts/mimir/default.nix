@@ -44,9 +44,10 @@ in
       agentsMemory = "8G";
       # Idle sessions move to swap instead of being stopped; jobs never swap
       agentsSwap = "8G";
-      # The jobs' budget overbooks the 12 GiB that totalMemory leaves them: reservations are mostly above real use
-      # (2026-11-27: a job reserved 6 GiB and used 0.8); if jobs ever do use more, totalMemory still decides
-      jobsMemory = "16G";
+      # The jobs' budget overbooks the 12 GiB that totalMemory leaves them, because jobs reach their peaks briefly and
+      # rarely together: on 2026-11-27 three jobs reserved 13.3 GiB at fair sizes (their record peaks 4.1-5.7 GiB) while
+      # using 2.1, and all workers used 7.3 of 20. If jobs do use more at once, totalMemory still decides
+      jobsMemory = "20G";
       # One session's peak: preparing a copy of pyFiDiM (600 MB of history) needs about 2 GB in one git process, plus the sender
       agentMemory = "4G";
       # Yield contended processors to the desktop: its default weight 100 gets five shares for the workers' one
