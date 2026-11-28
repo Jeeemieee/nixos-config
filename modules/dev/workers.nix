@@ -201,10 +201,90 @@ in
         statusCommand = lib.splitString " " statusCommand ++ [ "--json" ];
       };
 
+      # The user-side GPU hold is a transient service: its kernel locks are authoritative, while this file only names it for status
+      gpuHolder = pkgs.writeShellScript "worker-queue-hold-gpu" ''
+        set -eu
+        owner=$1
+        nonce=$2
+        temporary="$owner.$$"
+        owned=0
+        cleanup() {
+          ${pkgs.coreutils}/bin/rm -f "$temporary"
+          if [ "$owned" = 1 ]; then ${pkgs.coreutils}/bin/rm -f "$owner"; fi
+        }
+        trap 'cleanup; exit 0' TERM INT
+        trap cleanup EXIT
+        ${pkgs.coreutils}/bin/mkdir -p "$(${pkgs.coreutils}/bin/dirname "$owner")"
+        exec 9< /run/worker-queue/gpu-gate
+        ${pkgs.util-linux}/bin/flock -x 9
+        exec 8< /run/worker-queue/gpu
+        ${pkgs.util-linux}/bin/flock -x 8
+        printf '{"kind": "user", "nonce": "%s"}\n' "$nonce" > "$temporary"
+        ${pkgs.coreutils}/bin/chmod 0600 "$temporary"
+        ${pkgs.coreutils}/bin/mv -f "$temporary" "$owner"
+        owned=1
+        while ${pkgs.coreutils}/bin/sleep 3600; do :; done
+      '';
+      # Actions and resources are separate words so a later approved all-jobs hold can extend the same command shape
+      gpuControl = pkgs.writeShellScript "worker-queue-gpu-control" ''
+        set -eu
+        action=$1
+        resource=$2
+        if [ "$resource" != gpu ]; then
+          echo "queue: '$resource' is not a holdable resource; nothing was changed" >&2
+          exit 2
+        fi
+        if [ ${if cfg.gpu.enable then "1" else "0"} != 1 ]; then
+          echo "queue: the GPU lane is not enabled on this machine; nothing was changed" >&2
+          exit 2
+        fi
+        unit=worker-queue-hold-gpu.service
+        owner="$XDG_RUNTIME_DIR/workers/gpu-owner"
+        case "$action" in
+          hold)
+            if ${systemd}/bin/systemctl --user is-active --quiet "$unit"; then
+              echo "queue: the GPU token is already held or a hold is already waiting"
+              exit 0
+            fi
+            ${systemd}/bin/systemctl --user reset-failed "$unit" 2> /dev/null || true
+            nonce="$$-$(${pkgs.coreutils}/bin/date +%s%N)"
+            ${systemd}/bin/systemd-run --user --quiet --collect --unit="''${unit%.service}" -- ${gpuHolder} "$owner" "$nonce"
+            while ${systemd}/bin/systemctl --user is-active --quiet "$unit"; do
+              if ${pkgs.gnugrep}/bin/grep -Fq "\"nonce\": \"$nonce\"" "$owner" 2> /dev/null; then
+                echo "queue: the GPU token is held; release it with queue release --gpu"
+                exit 0
+              fi
+              ${pkgs.coreutils}/bin/sleep 0.2
+            done
+            echo "queue: the GPU hold service ended before it acquired the token; nothing was held" >&2
+            exit 2
+            ;;
+          release)
+            if ! ${systemd}/bin/systemctl --user is-active --quiet "$unit"; then
+              echo "queue: there is no GPU hold to release" >&2
+              exit 2
+            fi
+            ${systemd}/bin/systemctl --user stop "$unit"
+            echo "queue: the GPU token was released"
+            ;;
+          *)
+            echo "queue: unknown hold action '$action'; nothing was changed" >&2
+            exit 2
+            ;;
+        esac
+      '';
+
       # The broker starts every program by one of these paths, never by a name a request could influence
       brokerConfig = pkgs.writeText "worker-broker.json" (
         builtins.toJSON {
           locks = "/run/worker-queue";
+          gpuEnabled = cfg.gpu.enable;
+          gpuCdi = "/run/cdi/nvidia-container-toolkit.json";
+          gpuDriverLibraries = [
+            "/run/opengl-driver/lib/libcuda.so.1"
+            "/run/opengl-driver/lib/libnvidia-ml.so.1"
+          ];
+          maxGpuCdiBytes = 1024 * 1024;
           inherit (cfg)
             timingCpus
             workCpus
@@ -328,6 +408,7 @@ in
       };
 
       queue = pkgs.writeShellScriptBin "queue" ''
+        export WORKER_GPU_CONTROL=${gpuControl}
         exec ${python} ${checked ../../workers/queue.py} "$@"
       '';
 
@@ -358,6 +439,10 @@ in
         map (index: "slot${toString index}") (lib.range 1 cfg.slots)
         ++ map (index: "parallel${toString index}") (lib.range 1 cfg.parallelTokens)
         ++ map (index: "memory${toString index}") (lib.range 1 memoryUnits)
+        ++ lib.optionals cfg.gpu.enable [
+          "gpu"
+          "gpu-gate"
+        ]
         ++ [
           "timing"
           "turnstile"
@@ -402,6 +487,7 @@ in
           default = 5;
           description = "How many jobs of `queue run` run at once, on the whole machine.";
         };
+        gpu.enable = lib.mkEnableOption "one machine-wide NVIDIA GPU token for explicitly requested queued jobs";
         maxSlots = lib.mkOption {
           type = lib.types.ints.positive;
           default = 2;
@@ -966,6 +1052,61 @@ in
           ''
           + builtins.readFile ../../workers/test-sys.py;
         };
+
+      # The GPU token and its user hold in a virtual machine, with a stand-in CDI document, devices and driver files
+      # Real CUDA computation and runtime power management are laptop-only checks
+      checks.workers-gpu = pkgs.testers.runNixOSTest {
+        name = "workers-gpu";
+        skipTypeCheck = true;
+        nodes.machine =
+          { config, pkgs, ... }:
+          {
+            imports = [ topLevel.flake.modules.nixos.workers ];
+            virtualisation = {
+              memorySize = 2048;
+              cores = 2;
+            };
+            users.users.${user} = {
+              isNormalUser = true;
+              uid = 1000;
+              linger = true;
+            };
+            hostSpec.workers = {
+              inherit user;
+              roleFiles = standInRoles;
+              slots = 2;
+              maxSlots = 1;
+              gpu.enable = true;
+              totalMemory = "1G";
+              agentsMemory = "512M";
+              agentMemory = "256M";
+              memoryUnit = "32M";
+              jobMemory = {
+                run = "128M";
+                parallel = "128M";
+                timing = "128M";
+                acceptance = "128M";
+              };
+              jobsMemory = "512M";
+              tmpfsMiB = {
+                tmp = 64;
+                home = 32;
+                run = 8;
+                shm = 16;
+              };
+            };
+            environment.systemPackages = [
+              (standIn config)
+              pkgs.git
+              pkgs.python3
+            ];
+          };
+        globalTimeout = emulatedTimeout;
+        testScript = ''
+          user = "${user}"
+        ''
+        + builtins.readFile ../../workers/test-gpu.py;
+      };
 
       # The queue and the resource groups in a virtual machine, with stand-in workers on plain folders
       # Run it with KVM, outside the Nix sandbox: nix build .#checks.x86_64-linux.workers-queue.driver && ./result/bin/nixos-test-driver

@@ -53,6 +53,8 @@ Shell hooks only set variables and print; they create no files.
 
 The CUDA build of PETSc needs the NVIDIA driver's `libcuda.so.1` and `libnvidia-ml.so.1` even to be imported. On NixOS with `nixos.nvidia-offload` they are in `/run/opengl-driver/lib`, where the build looks. Without a driver the shell says so at entry, and nothing falls back to stub libraries; use `numerics-cpu` on machines without an NVIDIA GPU.
 
+A worker session can see those read-only driver files but not the GPU devices. Run CUDA work through the queue with `queue run --gpu -- <command>`; combine it with `--parallel` and an explicit `--memory <size>` when the calculation needs them. Only the job holding the queue's GPU token receives the CDI-listed NVIDIA device nodes.
+
 ## Validation
 
 `nix flake check` runs these in the Nix sandbox (`dev-env/checks.nix`, as `dev-env-*`): the sum of ranks with mpi4py on 1, 2 and 4 processes; a tridiagonal system with a manufactured solution solved with MUMPS through petsc4py on 1 and 2 processes and through PETSc's C interface built with CMake (relative error below 1e-10); the five smallest eigenvalues of the 1D Laplacian with slepc4py against the analytic values; an MPI program in Fortran; that the C program and petsc4py load the same PETSc and that each shell's closure contains exactly one; that only the CUDA variant reports CUDA; the two refusals; and that `ipykernel` imports.

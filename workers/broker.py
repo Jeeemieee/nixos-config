@@ -26,8 +26,10 @@ MODES = ("run", "run-parallel", "timing", "exclusive", "acceptance", "acceptance
 # The modes whose command is not the request's: the broker takes it from the approval and from the project (see _acceptance)
 ACCEPTANCE = ("acceptance", "acceptance-all")
 FIELDS = {"mode", "command", "folder", "environment"}
-# A job's memory, in bytes, is the one field a request may leave out: then the job reserves its mode's default
+OPTIONAL_FIELDS = {"memory", "gpu"}
+# A job's memory, in bytes, is one field a request may leave out: then the job reserves its mode's default
 MEMORY_MODES = ("run", "run-parallel", "timing", "acceptance", "acceptance-all")
+GPU_MODES = ("run", "run-parallel", "acceptance", "acceptance-all")
 POLL_SECONDS = 0.5
 # A name of the environment that can never be read as an option, and the one character that ends a word where words are separated by it
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -162,6 +164,7 @@ class Broker:
                         "since": int(time.time()),
                         "command": " ".join(_request_["command"])[:4096],
                         "memory": self._reservation(_request_) * self.config["memoryUnit"],
+                        "gpu": _request_.get("gpu", False),
                     }
                     self._publish()
                 _answer_ = self._run(connection, _request_, _descriptors_, _number_)
@@ -214,8 +217,8 @@ class Broker:
                 raise Refused("the request is not JSON")
 
             # A closed format: exactly these fields, of exactly these kinds
-            if not isinstance(_request_, dict) or (set(_request_) - {"memory"} != FIELDS):
-                raise Refused(f"a request has exactly the fields {', '.join(sorted(FIELDS))}, and memory if it names a size")
+            if not isinstance(_request_, dict) or (set(_request_) - OPTIONAL_FIELDS != FIELDS):
+                raise Refused(f"a request has exactly the fields {', '.join(sorted(FIELDS))}, and optionally {', '.join(sorted(OPTIONAL_FIELDS))}")
             _command_, _environment_ = _request_["command"], _request_["environment"]
             if (_request_["mode"] not in MODES):
                 raise Refused(f"unknown mode; the modes are {', '.join(MODES)}")
@@ -244,6 +247,14 @@ class Broker:
                     raise Refused("an acceptance run takes no command: what it runs is the approved tests, by the project's own command")
             elif (_request_["mode"] != "status") and not _command_:
                 raise Refused("there is no command to run")
+            # The GPU flag belongs only to ordinary and acceptance jobs, and a host without the lane refuses rather than waiting forever
+            if ("gpu" in _request_):
+                if (type(_request_["gpu"]) is not bool):
+                    raise Refused("the GPU flag is Boolean")
+                if _request_["gpu"] and (_request_["mode"] not in GPU_MODES):
+                    raise Refused(f"a '{_request_['mode']}' request cannot ask for the GPU; use queue run --gpu or queue acceptance --gpu")
+                if _request_["gpu"] and not self.config["gpuEnabled"]:
+                    raise Refused("the GPU lane is not enabled on this machine; nothing was run")
             # A size within the jobs' budget, for a job that reserves memory of its own; a larger one could never start
             if ("memory" in _request_):
                 _memory_ = _request_["memory"]
@@ -948,6 +959,117 @@ class Broker:
     ):
         return sorted(_name_ for _name_ in os.listdir(self.config["locks"]) if _name_.startswith(prefix) and _name_[len(prefix):].isdigit())
 
+    def _gpuOwner(
+        self,
+        number: Annotated[int, "This sandbox's running number of the job"],
+        mode: Annotated[str, "The job's queue mode"],
+    ):
+        """Record the token holder for status; the GPU file lock, not this text, is authoritative"""
+        _owner_ = self.config["gpuOwner"]
+        _directory_ = os.path.dirname(_owner_)
+        _temporary_ = f"{_owner_}.{os.getpid()}.{threading.get_ident()}"
+        _payload_ = {
+            "kind": "job",
+            "project": self.identity.get("project"),
+            "branch": self.identity.get("branch"),
+            "name": self.identity.get("name"),
+            "number": number,
+            "mode": mode,
+        }
+        try:
+            os.makedirs(_directory_, mode=0o700, exist_ok=True)
+            _descriptor_ = os.open(_temporary_, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+            try:
+                _left_ = memoryview(json.dumps(_payload_).encode())
+                while _left_:
+                    _left_ = _left_[os.write(_descriptor_, _left_):]
+            finally:
+                os.close(_descriptor_)
+            os.replace(_temporary_, _owner_)
+        except OSError as _error_:
+            try:
+                os.unlink(_temporary_)
+            except OSError:
+                pass
+            raise Refused(f"the GPU token holder could not be recorded ({_error_.strerror}), so nothing was run")
+
+    def _clearGpuOwner(self):
+        """Remove this job's informational owner record while it still holds the authoritative token"""
+        try:
+            os.unlink(self.config["gpuOwner"])
+        except FileNotFoundError:
+            pass
+        except OSError as _error_:
+            print(f"the GPU token's owner record could not be removed: {_error_}", file=sys.stderr, flush=True)
+
+    def _gpuDevices(self):
+        """The root-generated CDI inventory as bubblewrap device binds, after validating every named host node"""
+        _path_ = self.config["gpuCdi"]
+        try:
+            _descriptor_ = os.open(_path_, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError as _error_:
+            raise Refused(f"the NVIDIA CDI document {_path_} cannot be opened ({_error_.strerror}); nothing was run")
+        try:
+            _status_ = os.fstat(_descriptor_)
+            if not stat.S_ISREG(_status_.st_mode) or (_status_.st_uid != 0) or (_status_.st_mode & 0o022):
+                raise Refused(f"the NVIDIA CDI document {_path_} is not a root-owned regular file that only root may change; nothing was run")
+            _chunks_ = []
+            _left_ = self.config["maxGpuCdiBytes"] + 1
+            while (_left_ > 0):
+                _chunk_ = os.read(_descriptor_, _left_)
+                if not _chunk_:
+                    break
+                _chunks_.append(_chunk_)
+                _left_ -= len(_chunk_)
+            _data_ = b"".join(_chunks_)
+            if (len(_data_) > self.config["maxGpuCdiBytes"]):
+                raise Refused(f"the NVIDIA CDI document {_path_} is larger than {self.config['maxGpuCdiBytes']} bytes; nothing was run")
+        finally:
+            os.close(_descriptor_)
+        try:
+            _document_ = json.loads(_data_.decode())
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            raise Refused(f"the NVIDIA CDI document {_path_} is not valid JSON; nothing was run")
+        if not isinstance(_document_, dict) or (_document_.get("kind") != "nvidia.com/gpu"):
+            raise Refused(f"the NVIDIA CDI document {_path_} does not describe nvidia.com/gpu; nothing was run")
+        _devices_ = _document_.get("devices")
+        if not isinstance(_devices_, list):
+            raise Refused(f"the NVIDIA CDI document {_path_} has no devices list; nothing was run")
+        _all_ = [_device_ for _device_ in _devices_ if isinstance(_device_, dict) and (_device_.get("name") == "all")]
+        if (len(_all_) != 1):
+            raise Refused(f"the NVIDIA CDI document {_path_} needs exactly one device named 'all'; nothing was run")
+        _edits_ = [_document_.get("containerEdits"), _all_[0].get("containerEdits")]
+        _paths_ = []
+        for _editsPart_ in _edits_:
+            if not isinstance(_editsPart_, dict) or not isinstance(_editsPart_.get("deviceNodes"), list):
+                raise Refused(f"the NVIDIA CDI document {_path_} has no deviceNodes list for its common or 'all' edits; nothing was run")
+            for _node_ in _editsPart_["deviceNodes"]:
+                _nodePath_ = _node_.get("path") if isinstance(_node_, dict) else None
+                if not isinstance(_nodePath_, str) or not _nodePath_.startswith("/dev/") or (os.path.normpath(_nodePath_) != _nodePath_) or (NUL in _nodePath_):
+                    raise Refused(f"the NVIDIA CDI document {_path_} names an invalid device path; nothing was run")
+                if (_nodePath_ not in _paths_):
+                    _paths_.append(_nodePath_)
+        if not _paths_:
+            raise Refused(f"the NVIDIA CDI document {_path_} names no device nodes; nothing was run")
+        for _nodePath_ in _paths_:
+            try:
+                _nodeDescriptor_ = self._openBelow("/dev", _nodePath_.split("/")[2:])
+            except Refused:
+                raise Refused(f"the NVIDIA CDI device {_nodePath_} is missing or is reached through a link; nothing was run")
+            try:
+                if not stat.S_ISCHR(os.fstat(_nodeDescriptor_).st_mode):
+                    raise Refused(f"the NVIDIA CDI device {_nodePath_} is not a character device; nothing was run")
+            finally:
+                os.close(_nodeDescriptor_)
+        for _library_ in self.config["gpuDriverLibraries"]:
+            if not os.path.isfile(_library_):
+                raise Refused(f"the NVIDIA driver library {_library_} is missing; nothing was run")
+        return [
+            _word_
+            for _nodePath_ in _paths_
+            for _word_ in ("--dev-bind", _nodePath_, _nodePath_)
+        ]
+
     def _run(
         self,
         connection: Annotated[socket.socket, "The client's connection"],
@@ -959,9 +1081,20 @@ class Broker:
         _held_ = []
         _reserved_ = False
         _localSlot_ = False
+        _gpuOwner_ = False
         _queued_ = time.time()
         try:
-            ## Step 1. Wait for the slot, as the mode asks
+            ## Step 1. A GPU waiter holds no slot, parallel token or memory while the token or the user's gate is unavailable
+            if request.get("gpu", False):
+                _gpuGate_ = self._lock(connection, ["gpu-gate"])
+                try:
+                    _held_.append(self._lock(connection, ["gpu"]))
+                    self._gpuOwner(number, _mode_)
+                    _gpuOwner_ = True
+                finally:
+                    os.close(_gpuGate_)
+
+            ## Step 2. Wait for the slot, as the mode asks
             if (_mode_ == "exclusive"):
                 # Block new jobs, wait until every running job has finished, and take the whole memory budget: within its time, or
                 # it gives the turnstile back and is refused
@@ -999,16 +1132,18 @@ class Broker:
                 # Its memory after its slot, all at once (see _memory)
                 _held_ += self._memory(connection, self._reservation(request))
 
-            ## Step 2. A timing job runs only while everything else of the user is off the timing cores
+            ## Step 3. A timing job runs only while everything else of the user is off the timing cores
             if (_mode_ == "timing") and self.config["timingCpus"]:
                 self._reserve()
                 _reserved_ = True
 
-            ## Step 3. Run the job in its own sandbox and resource group, and record it
+            ## Step 4. Run the job in its own sandbox and resource group, and record it
             return self._job(connection, request, descriptors, number, _queued_)
         finally:
             if _reserved_:
                 self._release()
+            if _gpuOwner_:
+                self._clearGpuOwner()
             for _descriptor_ in _held_:
                 os.close(_descriptor_)
             if _localSlot_:
@@ -1023,9 +1158,12 @@ class Broker:
         queued: Annotated[float, "When the request arrived"],
     ):
         _mode_ = request["mode"]
+        _gpu_ = request.get("gpu", False)
         # The memory it holds is its limit; read before an acceptance run's request replaces the client's
         _reserved_ = self._reservation(request) * self.config["memoryUnit"]
         _asked_ = ("memory" in request)
+        # Resolve and validate root's CDI inventory before any job record or sandbox is made
+        _gpuDevices_ = self._gpuDevices() if _gpu_ else []
         # An acceptance run: the command, the folder and the environment are the tools', not the request's
         _acceptance_ = {}
         if (_mode_ in ACCEPTANCE):
@@ -1049,6 +1187,7 @@ class Broker:
                 "start": datetime.datetime.fromtimestamp(_started_).astimezone().isoformat(timespec="seconds"),
                 "waited_s": round(_started_ - queued),
                 "memory_reserved": _reserved_,
+                **({"gpu": True} if _gpu_ else {}),
                 "output": _log_,
                 "commit": self._commit(),
                 "state": "started",
@@ -1069,9 +1208,19 @@ class Broker:
             os.lseek(_environment_, 0, os.SEEK_SET)
             # open-checked opens what the view names inside agent-written places, as it does for the agent's own sandbox
             _sandbox_ = [*self.config["openChecked"], self.config["bwrap"], "--clearenv"]
+            # Add GPU nodes after the view creates its private /dev, but before that view remounts /dev read-only
+            _view_ = list(self.view)
+            if _gpu_:
+                _deviceEnd_ = next(
+                    (_index_ for _index_ in range(len(_view_) - 1) if (_view_[_index_:_index_ + 2] == ["--remount-ro", "/dev"])),
+                    None,
+                )
+                if (_deviceEnd_ is None):
+                    raise Refused("the worker view has no read-only /dev boundary, so the GPU devices were not exposed and nothing was run")
+                _view_[_deviceEnd_:_deviceEnd_] = _gpuDevices_
             # Add job-only topology and an empty network directory before the view makes the root read-only
             _sandbox_ += ["--ro-bind", "/sys/devices/system", "/sys/devices/system", "--dir", "/sys/class/net"]
-            _sandbox_ += [*self.view, "--args", str(_environment_)]
+            _sandbox_ += [*_view_, "--args", str(_environment_)]
             for _key_, _value_ in self.fixed:
                 _sandbox_ += ["--setenv", _key_, _value_]
             _sandbox_ += ["--setenv", "WORKER_JOB", _mode_, "--setenv", "QUEUE_RUN_DIR", os.path.dirname(_log_), "--chdir", "/"]
@@ -1296,8 +1445,8 @@ class Broker:
     def _status(self):
         _lines_ = []
         for _name_ in sorted(os.listdir(self.config["locks"])):
-            # The memory units are counted below, not listed
-            if _name_.startswith("memory"):
+            # The memory units and GPU's two-lock protocol are described below, not listed as anonymous files
+            if _name_.startswith("memory") or (_name_ in ("gpu", "gpu-gate")):
                 continue
             _descriptor_ = os.open(os.path.join(self.config["locks"], _name_), os.O_RDONLY)
             try:
@@ -1307,6 +1456,30 @@ class Broker:
                 _state_ = "taken"
             os.close(_descriptor_)
             _lines_.append(f"{_name_:<12} {_state_}")
+        if self.config["gpuEnabled"]:
+            _gpu_ = self._try("gpu")
+            if (_gpu_ is not None):
+                os.close(_gpu_)
+                _lines_.append("gpu: free")
+            else:
+                try:
+                    with open(self.config["gpuOwner"], "rb") as _file_:
+                        _ownerData_ = _file_.read(4097)
+                    if (len(_ownerData_) > 4096):
+                        raise ValueError("the owner record is too large")
+                    _owner_ = json.loads(_ownerData_.decode())
+                    if (_owner_.get("kind") == "user"):
+                        _gpuText_ = "held by user"
+                    elif (_owner_.get("kind") == "job"):
+                        _identity_ = "/".join(str(_owner_.get(_key_, "?")) for _key_ in ("project", "branch", "name"))
+                        _gpuText_ = f"held by job {_identity_} #{_owner_.get('number', '?')} ({_owner_.get('mode', '?')})"
+                    else:
+                        _gpuText_ = "held (owner record is not recognised)"
+                except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+                    _gpuText_ = "held (owner is not yet recorded)"
+                _lines_.append(f"gpu: {_gpuText_}")
+        else:
+            _lines_.append("gpu: unavailable")
         if os.path.exists(self.config["reservation"]):
             _lines_.append("timing cores: reserved (everything but timing jobs is kept off them until a timing job ends)")
         else:
@@ -1326,7 +1499,8 @@ class Broker:
         with self.lock:
             _requests_ = sorted(self.requests.items())
         for _number_, _entry_ in _requests_:
-            _lines_.append(f"job {_number_}: {_entry_['mode']}, {_entry_['state']}, {mebibytes(_entry_['memory'])}")
+            _gpuText_ = ", GPU" if _entry_.get("gpu", False) else ""
+            _lines_.append(f"job {_number_}: {_entry_['mode']}, {_entry_['state']}, {mebibytes(_entry_['memory'])}{_gpuText_}")
         _lines_.append(f"this sandbox: {self.active} of {self.config['maxRequests']} requests waiting or running")
         return "\n".join(_lines_)
 
@@ -1338,8 +1512,9 @@ def main():
     _arguments_ = _parser_.parse_args()
     with open(_arguments_.config) as _file_:
         _config_ = json.load(_file_)
-    # The file that says "reserved" is the user's, in memory, and gone after a restart
+    # The files that describe transient reservations are the user's, in memory, and gone after a restart
     _config_["reservation"] = os.path.join(os.environ["XDG_RUNTIME_DIR"], "workers", "timing-reserved")
+    _config_["gpuOwner"] = os.path.join(os.environ["XDG_RUNTIME_DIR"], "workers", "gpu-owner")
     os.makedirs(os.path.dirname(_arguments_.records), exist_ok=True)
     Broker(_config_, _arguments_).serve()
 

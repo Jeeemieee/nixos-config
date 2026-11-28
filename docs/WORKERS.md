@@ -251,11 +251,14 @@ Heavy work goes through `queue`. An agent's own sandbox has a small budget; a qu
 | --- | --- |
 | `queue run -- <command>` | One of `hostSpec.workers.slots` slots, on the whole machine |
 | `queue run --parallel -- <command>` | Also one of the `parallelTokens`, for a command that runs concurrent processes itself |
-| `queue run --memory <size> -- <command>` | Reserves that much of the jobs' memory instead of the mode's default, such as `6G`; also with `--parallel`, `timing` and `acceptance` (below) |
+| `queue run --memory <size> -- <command>` | Reserves that much of the jobs' memory instead of the mode's default, such as `6G`; also with `--parallel`, `--gpu`, `timing` and `acceptance` (below) |
+| `queue run --gpu -- <command>` | Waits for the machine's one worker GPU token; also with `--parallel` and `--memory` |
 | `queue timing -- <command>` | One timing job at a time, alone on the timing cores (below) |
 | `queue exclusive -- <command>` | The whole machine: waits until no queued job runs, at most `exclusiveWaitSeconds`, and holds new ones back meanwhile. Only for work that must have the machine to itself, such as tests that assert wall-clock time, the whole machine's memory or MPI behaviour |
-| `queue acceptance` | An implementer: the approved tests, from the project, on its copy as committed. With `--all`, a manager: the whole suite (see "The tests a worker is held to") |
-| `queue status` | Which slots are taken, whether the timing cores are reserved, the jobs' reserved and free memory, and this sandbox's jobs with their reservations |
+| `queue acceptance` | An implementer: the approved tests, from the project, on its copy as committed. With `--all`, a manager: the whole suite (see "The tests a worker is held to"); add `--gpu` when those tests need the GPU |
+| `queue hold --gpu` | The user, outside every worker sandbox: wait for a running worker GPU job, then keep new worker jobs from taking the GPU token |
+| `queue release --gpu` | The user, outside every worker sandbox: release that hold |
+| `queue status` | Which slots and the GPU token are taken, whether the timing cores are reserved, the jobs' reserved and free memory, and this sandbox's jobs with their reservations |
 
 - **Where a job runs.** Every sandbox has a broker, a small program outside it. The broker waits for the slot and starts the job in a second sandbox based on the worker's view, with the read-only system information below, in a resource group of its own. Nothing of a request is used outside that job sandbox or rewritten on the way, and whatever is not exactly a request is refused. A job gets the environment of the `queue` command that started it, except variables whose names are not plain names, such as a shell's exported functions; `queue` says which it left behind.
 - **System information.** Jobs see `/sys/devices/system` read-only for processor and memory topology, and an empty `/sys/class/net` so single-node MPI can initialise without UCX's missing-directory diagnostic. Everything under `/sys` is read-only, including nested mounts. No other host sysfs trees are exposed; network-device discovery and multi-node MPI are not promised. Agents' own sandboxes still have no `/sys`.
@@ -268,6 +271,14 @@ Heavy work goes through `queue`. An agent's own sandbox has a small budget; a qu
 - **One sandbox's share:** at most `maxSlots` ordinary jobs hold queue slots at once, including acceptance and `run --parallel`. Requests beyond that wait without holding a global slot or parallel token, so another sandbox can use the remaining slots. Timing and exclusive jobs keep their separate rules.
 - **One ordinary job's processors:** `jobProcessors` limits total processor time of a `run` or acceptance job and all its children, enforced by the kernel. It is a quota, not a fixed set of CPUs. `run --parallel`, timing and exclusive jobs do not have this quota; timing still uses only its reserved cores.
 - **Slots** are empty files of root's in `/run/worker-queue`, which no sandbox sees. A broker holds one by a file lock; the kernel drops the lock when the broker ends, and a reboot starts with new files.
+
+### The GPU token
+
+- **Explicit access.** A worker session and an ordinary queued job keep the minimal `/dev` view. `queue run --gpu` gives only that token-holding job the character devices in the root-generated `nvidia.com/gpu=all` CDI inventory (`/run/cdi/nvidia-container-toolkit.json`). The driver libraries in `/run/opengl-driver` remain read-only and visible to sessions as before; without the CDI devices they cannot use the card. Missing or malformed CDI data, a listed node that is missing or is not a character device, or missing `libcuda.so.1`/`libnvidia-ml.so.1` refuses the job. There is no guessed device list or stub-library fallback.
+- **One worker job.** One GPU token exists on the machine. A GPU request waits for it before taking a parallel token, ordinary slot or memory reservation, so a user hold or another GPU job does not make the waiter occupy those resources. Once it has the token it takes the other resources normally; `--memory` still sets its reservation and limit. The run record has `"gpu": true`.
+- **Sharing with the user.** The token coordinates worker jobs only. The user's own CUDA programs, ParaView and games do not take it and may share the physical card and its 12 GB of memory with a running worker job.
+- **The user's hold.** `queue hold --gpu` must run outside every worker sandbox. A running GPU job finishes normally; the command returns when the transient user service `worker-queue-hold-gpu.service` owns the token. From then until `queue release --gpu`, new GPU jobs wait while non-GPU jobs continue. The service's locks in `/run/worker-queue` are authoritative. `$XDG_RUNTIME_DIR/workers/gpu-owner` only gives `queue status` a name for the holder. Both disappear at logout or reboot. The command is deliberately shaped as an action plus a resource; a general hold of all jobs is not implemented here.
+- **Driver readiness and power.** The NVIDIA host loads `nvidia_uvm` at boot, so an unprivileged sandbox never needs `nvidia-modprobe` to create UVM support on first use. The laptop protocol below checks that this does not stop fine-grained runtime power management from suspending the idle card.
 
 ### The jobs' memory
 
@@ -310,6 +321,7 @@ All of them are options of `hostSpec.workers`, set in one block of the host's fi
 | `brokerMemory` | Memory of one broker | 64M | |
 | `nixDaemonMemory` | Memory of Nix builds | 12G | `sudo systemctl set-property --runtime nix-daemon.service MemoryMax=16G` |
 | `slots`, `parallelTokens` | Jobs of `queue run` at once; of those, with `--parallel` | 8, 2 (the defaults are 5, 1) | |
+| `gpu.enable` | One machine-wide GPU token and the explicit `--gpu` device view | yes on the NVIDIA laptop | |
 | `maxSlots` | Ordinary queue slots held by one sandbox, including acceptance and parallel jobs | 2 | |
 | `jobProcessors` | Processor time of one ordinary run or acceptance job, in CPUs; not parallel, timing or exclusive | 2 | |
 | `maxRequests` | Requests of one sandbox waiting or running | 8 | |
@@ -345,6 +357,16 @@ The `workers-queue` check runs in a virtual machine with the launcher running a 
 
 The `workers-memory` check: sizes that are refused at once, the larger one with the budget named; a job's own memory limit for each mode's default and for a size rounded up to units; two jobs that fit together and a third that waits, with the status of reserved and free memory; a job stopped at its reservation and told so, beside a job that goes on; a big job behind a stream of small ones, and the gate after `memoryWaitSeconds`; the gate's limit with a long-running small job: how long it is held, what the running and the newly arriving jobs do; an exclusive job that is refused after `exclusiveWaitSeconds`, and the jobs that start then; the queue paragraph in every role's text.
 
+The `workers-gpu` check uses stand-in CDI JSON, character devices and driver files on a VM without a GPU. It checks the explicit device view, read-only driver files, one token across sandboxes, combination with parallel and memory requests, that a waiter holds none of those other resources, status ownership, the user's transient hold and its sandbox refusal, acceptance with `--gpu`, malformed and incomplete runtime data, forged requests, client loss, job failure and reboot. It proves queue behaviour only, not CUDA computation or laptop power management.
+
+After installing on the laptop, run this hardware protocol. Do not accept it if an idle-power check fails; report that as a finding.
+
+1. After boot, with no process using the NVIDIA card, find its PCI device (for example with `lspci`) and wait for `/sys/bus/pci/devices/<device>/power/runtime_status` to say `suspended`.
+2. `queue run --gpu -- nvidia-smi` succeeds. The same request without `--gpu` cannot see the NVIDIA device nodes.
+3. Run a small `numerics-cuda` PETSc or petsc4py calculation through `queue run --gpu --memory <size> -- ...`; compare its result with the same calculation outside the queue.
+4. While a GPU job runs, start `queue hold --gpu` outside every sandbox. It waits without killing that job. After it returns, `queue status` says the user holds the token and another GPU request waits; `queue release --gpu` lets that request proceed.
+5. After the last GPU job and user program have ended, wait for the same `runtime_status` file to say `suspended` again.
+
 The `workers-git` check: an implementer's copy on its own branch, with history files of its own; that neither an implementer nor a manager can write the project; merging in the manager's copy, fetching from it, `workers take` with its refusals and a second round; `workers take --branch` for a new branch, a second round, its refusals and the way back; `workers found` with changed, staged, untracked, ignored, stashed and large files; `workers list` and the checks of a removal, including a manager whose work was taken and committed, later manager work and a reset of the project; reserved branch names in `take`; a copy with planted hooks and settings, with `.git` made anew, as a link and with a `commondir` file, against everything that touches it from outside a sandbox; a copy of a repository with protected files, the folders above them, and links in their place; the same protection inside the jobs of an ordinary session; a job beyond a time limit.
 
 The `workers-roles` check: the project found by its path when its git settings name another folder; every refusal of the launcher, including reserved branch names at a start and at approval; an ordinary session's scratch area and records; the role's file and the task file as a command's arguments, including the tool-owned manager and implementer guidance; a task file for another worker, a link, a file too large, a change after the start, and a second start meanwhile; what a reviewer, a deep reviewer and the manager read and write; an implementer before and after its approval, forms that are not complete, manager advice bound independently to the form, task and tests commit, a form changed while the user is asked, a form that imitates the tool, the viewer on a terminal, and what a worker forges; the approved tests against a weakened test in the worker's copy and against a filter in the copy's git settings, both approval/baseline orders, one continuation request, a failed baseline, the baseline as part of the lock, and what `queue acceptance` refuses, including a named missing test path; the same against a copy whose files stand on another commit than its branch; the status document for every role with a running job, against the resource groups' own numbers and against the dashboard's reader, with an agent's text in every place it reads, and a sample of the to-do extension's entries; every state of an implementer in turn; status calls at the same moment, a fetch that fails once, and a worker that drops large commits again and again; a reviewer's report in its implementer's view; an implementer that plants a program in its copy's git settings and a test that writes into reports, against a reviewer's way of working; pi itself started in every role without a network; automatic continuation startup versus a later session exit; inherited restart descriptor verification; and tools of a development shell.
@@ -360,6 +382,7 @@ Through the drivers, with KVM:
 ```bash
 nix build 'path:'"$PWD"'#checks.x86_64-linux.workers-layout.driver' && ./result/bin/nixos-test-driver
 nix build 'path:'"$PWD"'#checks.x86_64-linux.workers-queue.driver' && ./result/bin/nixos-test-driver
+nix build 'path:'"$PWD"'#checks.x86_64-linux.workers-gpu.driver' && ./result/bin/nixos-test-driver
 nix build 'path:'"$PWD"'#checks.x86_64-linux.workers-roles.driver' && ./result/bin/nixos-test-driver
 nix build 'path:'"$PWD"'#checks.x86_64-linux.workers-git.driver' && ./result/bin/nixos-test-driver
 ```

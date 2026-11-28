@@ -2,30 +2,34 @@
 #   queue run -- <command...>             one of the machine's slots, and its mode's default reservation of memory
 #   queue run --parallel -- <command...>  also the parallel token, for a command that runs concurrent processes itself
 #   queue run --memory <size> -- ...      reserves that much of the jobs' memory instead, such as 6G; also for timing and acceptance
+#   queue run --gpu -- ...                waits for the one GPU token; also with --parallel, --memory and acceptance
 #   queue timing -- <command...>          one timing job at a time, alone on the timing cores
 #   queue exclusive -- <command...>       the whole machine: waits until no queued job runs
 #   queue acceptance                      an implementer: the tests that were approved with its intent, taken from the project,
 #                                         on this copy as it is committed; with --all, a manager: the project's whole suite
-#   queue status                          which slots are taken
+#   queue hold --gpu / release --gpu      the user, outside every sandbox: hold or release the workers' GPU token
+#   queue status                          which slots and tokens are taken
 # The job runs in a second sandbox with this worker's view, started by the broker outside; it gets this command's own input and output
 # Inside a job, `queue` runs its command directly: a job has no broker, and waiting for a second slot while holding one would deadlock
 import json
 import os
 import re
 import socket
+import subprocess
 import struct
 import sys
 from typing import Annotated
 
 USAGE = (
-    "usage: queue run [--parallel] [--memory <size>] -- <command...>, queue timing [--memory <size>] -- <command...>,"
-    " queue exclusive -- <command...>, queue acceptance [--all] [--memory <size>], or queue status"
+    "usage: queue run [--parallel] [--gpu] [--memory <size>] -- <command...>, queue timing [--memory <size>] -- <command...>,"
+    " queue exclusive -- <command...>, queue acceptance [--all] [--gpu] [--memory <size>], queue hold --gpu,"
+    " queue release --gpu, or queue status"
 )
 # A size as the machine's settings write it: a whole number, then optionally K, M, G or T, each 1024 times the one before
 SIZE = re.compile(r"([1-9][0-9]*)([KMGT]?)")
 FACTORS = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
 # The options of each mode, before its command
-OPTIONS = {"run": ("--parallel", "--memory"), "timing": ("--memory",), "exclusive": ("--memory",), "acceptance": ("--all", "--memory"), "status": ()}
+OPTIONS = {"run": ("--parallel", "--gpu", "--memory"), "timing": ("--memory",), "exclusive": ("--memory",), "acceptance": ("--all", "--gpu", "--memory"), "status": ()}
 
 
 def fail(
@@ -38,6 +42,16 @@ def fail(
 def main():
     ## Step 1. Read the command line
     _arguments_ = sys.argv[1:]
+    if _arguments_ and (_arguments_[0] in ("hold", "release")):
+        _action_ = _arguments_.pop(0)
+        if (_arguments_ != ["--gpu"]):
+            fail(USAGE)
+        if os.environ.get("WORKER_QUEUE_SOCKET"):
+            fail(f"'{_action_} --gpu' is the user's command outside every worker sandbox; nothing was changed")
+        _control_ = os.environ.get("WORKER_GPU_CONTROL")
+        if not _control_:
+            fail("this machine has no GPU lane control; nothing was changed")
+        sys.exit(subprocess.run([_control_, _action_, "gpu"], check=False).returncode)
     if not _arguments_ or (_arguments_[0] not in ("run", "timing", "exclusive", "acceptance", "status")):
         fail(USAGE)
     _mode_ = _arguments_.pop(0)
@@ -52,6 +66,9 @@ def main():
             if (_size_ is None):
                 fail("--memory takes a size: a whole number above 0, then optionally K, M, G or T, such as 6G; nothing was run")
             _memory_ = int(_size_.group(1)) * FACTORS[_size_.group(2)]
+    if _arguments_ and (_arguments_[0] == "--gpu"):
+        fail(f"'--gpu' is not supported by 'queue {_mode_}'; use queue run --gpu or queue acceptance --gpu; nothing was run")
+    _gpu_ = ("--gpu" in _options_)
     if ("--parallel" in _options_):
         _mode_ = "run-parallel"
     if (_mode_ == "acceptance"):
@@ -88,6 +105,8 @@ def main():
     _request_ = {"mode": _mode_, "command": _arguments_, "folder": os.getcwd(), "environment": _environment_}
     if (_memory_ is not None):
         _request_["memory"] = _memory_
+    if _gpu_:
+        _request_["gpu"] = True
     _body_ = json.dumps(_request_).encode()
     _message_ = struct.pack(">I", len(_body_)) + _body_
     # The descriptors travel with the first part; the rest of a long request follows
