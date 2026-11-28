@@ -1,7 +1,7 @@
 # Several coding agents ("workers") on one machine
 #
 # What it is    The layout (a folder and a scratch area per worker, each with its own limit, and the sizes of a sandbox's folders
-#               in memory), the queue (a broker per sandbox that runs queued jobs in a second sandbox with the same view), the
+#               in memory), the queue (a broker per sandbox that runs queued jobs in a second sandbox based on its view), the
 #               resource groups of agents and jobs, and the commands workers, queue and intent; see docs/WORKERS.md
 # Who uses it   A NixOS host by importing nixos.workers; the pi launcher (modules/dev/pi.nix) applies what is set here
 # A host adds   hostSpec.workers: the user, and every limit and number of docs/WORKERS.md, "Every number, in one place"
@@ -896,6 +896,76 @@ in
     {
       # The dashboard's own tests: both of its builds, and its reader against good and hostile status documents
       checks.workers-watch = (import ../../workers-dashboard/checks.nix pkgs).workers-watch;
+
+      # Jobs need topology without gaining write access to sysfs; sessions keep their existing view
+      checks.workers-sys =
+        let
+          # The numerics blocks use this pin without overlays, not the hosts' MPI
+          blocks = import inputs.dev-env.inputs.nixpkgs {
+            system = pkgs.stdenv.hostPlatform.system;
+            config = { };
+            overlays = [ ];
+          };
+          mpiProbe = pkgs.runCommand "worker-mpi-sys-probe" { nativeBuildInputs = [ blocks.mpi ]; } ''
+            mkdir -p "$out/bin"
+            cat > probe.c <<'EOF'
+            #include <mpi.h>
+            #include <stdio.h>
+            int main(int argc, char **argv) {
+              MPI_Init(&argc, &argv);
+              puts("mpi-sys-ok");
+              MPI_Finalize();
+              return 0;
+            }
+            EOF
+            mpicc probe.c -o "$out/bin/mpi-sys-probe"
+          '';
+        in
+        pkgs.testers.runNixOSTest {
+          name = "workers-sys";
+          skipTypeCheck = true;
+          nodes.machine =
+            { config, pkgs, ... }:
+            {
+              imports = [ topLevel.flake.modules.nixos.workers ];
+              virtualisation = {
+                memorySize = 2048;
+                cores = 2;
+                restrictNetwork = true;
+              };
+              users.users.${user} = {
+                isNormalUser = true;
+                uid = 1000;
+                linger = true;
+              };
+              hostSpec.workers = {
+                inherit user;
+                roleFiles = standInRoles;
+                totalMemory = "1G";
+                agentsMemory = "512M";
+                agentMemory = "256M";
+                inherit (neutralMemory 1024 2) jobsMemory memoryUnit jobMemory;
+              };
+              environment.systemPackages = [
+                (standIn config)
+                pkgs.git
+                pkgs.python3
+                blocks.mpi
+                blocks.hwloc
+                mpiProbe
+              ];
+            };
+          globalTimeout = emulatedTimeout;
+          testScript = ''
+            user = "${user}"
+            mpiProgram = "${mpiProbe}/bin/mpi-sys-probe"
+            mpiInfo = "${lib.getDev blocks.mpi}/bin/ompi_info"
+            hwlocCalc = "${blocks.hwloc}/bin/hwloc-calc"
+            mpiVersion = "${blocks.mpi.version}"
+            blocksRevision = "${inputs.dev-env.inputs.nixpkgs.rev}"
+          ''
+          + builtins.readFile ../../workers/test-sys.py;
+        };
 
       # The queue and the resource groups in a virtual machine, with stand-in workers on plain folders
       # Run it with KVM, outside the Nix sandbox: nix build .#checks.x86_64-linux.workers-queue.driver && ./result/bin/nixos-test-driver

@@ -1060,7 +1060,7 @@ class Broker:
         except OSError as _error_:
             raise Refused(f"the run could not be recorded ({_error_.strerror}), so nothing was run; a full folder of this worker is the usual reason")
 
-        ## Step 2. The job's sandbox: the launcher's view first, then the request, then what the request may not change
+        ## Step 2. The job's sandbox: add topology without changing the launcher's session view
         # The request's environment reaches bwrap through a descriptor, not its command line, which every process on the machine can read
         _environment_ = os.memfd_create("job-environment")
         try:
@@ -1068,7 +1068,10 @@ class Broker:
                 os.write(_environment_, b"".join(_word_.encode() + b"\0" for _word_ in ("--setenv", _key_, _value_)))
             os.lseek(_environment_, 0, os.SEEK_SET)
             # open-checked opens what the view names inside agent-written places, as it does for the agent's own sandbox
-            _sandbox_ = [*self.config["openChecked"], self.config["bwrap"], "--clearenv", *self.view, "--args", str(_environment_)]
+            _sandbox_ = [*self.config["openChecked"], self.config["bwrap"], "--clearenv"]
+            # Add job-only topology and an empty network directory before the view makes the root read-only
+            _sandbox_ += ["--ro-bind", "/sys/devices/system", "/sys/devices/system", "--dir", "/sys/class/net"]
+            _sandbox_ += [*self.view, "--args", str(_environment_)]
             for _key_, _value_ in self.fixed:
                 _sandbox_ += ["--setenv", _key_, _value_]
             _sandbox_ += ["--setenv", "WORKER_JOB", _mode_, "--setenv", "QUEUE_RUN_DIR", os.path.dirname(_log_), "--chdir", "/"]

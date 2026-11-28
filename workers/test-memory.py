@@ -169,7 +169,9 @@ with case("M4: a job beyond its reservation is stopped and told how to ask for m
 
 with case("M5: a big job behind a stream of small ones starts once it has waited memoryWaitSeconds, and no new small job passes it then") as afterwards:
     afterwards += [lambda: openGate("stop", "feed1"), lambda: openGate("stop", "feed2", "beta")]
-    feeder = f"while [ ! -e $WORKER_SCRATCH/stop ]; do queue run --memory 256M -- bash -c 'date +%s.%N >> $WORKER_SCRATCH/starts; sleep {3 * pace}'; done"
+    # Each small job writes when it starts and ends: between two of a feeder's jobs there is a short gap, and when both
+    # feeders' gaps meet, all memory is truly free and the big job may rightly take it before the gate
+    feeder = f"while [ ! -e $WORKER_SCRATCH/stop ]; do queue run --memory 256M -- bash -c 'date +%s.%N >> $WORKER_SCRATCH/starts; sleep {3 * pace}; date +%s.%N >> $WORKER_SCRATCH/ends'; done"
     background(worker("feed1", feeder), "/tmp/feed1")
     machine.wait_until_succeeds(f"test -e {scratch('feed1')}/starts", timeout=30 * pace)
     time.sleep(1.5 * pace)
@@ -183,16 +185,34 @@ with case("M5: a big job behind a stream of small ones starts once it has waited
     sandboxEnded("feed1", timeout=20)
     sandboxEnded("feed2", "beta", timeout=20)
     queued, started = stamp("m5big", "queued"), stamp("m5big", "started")
-    starts = sorted(float(value) for name, project in (("feed1", "alpha"), ("feed2", "beta")) for value in machine.succeed(f"cat {scratch(name, project)}/starts").split())
+    stamped = lambda name, project, file: [float(value) for value in machine.succeed(f"cat {scratch(name, project)}/{file} 2>/dev/null || true").split()]
+    # Each small job's stamped run lies inside the time it held its memory, which begins earlier and ends later
+    runs = []
+    for name, project in (("feed1", "alpha"), ("feed2", "beta")):
+        begun, ended = stamped(name, project, "starts"), stamped(name, project, "ends")
+        runs += [(start, ended[index] if (index < len(ended)) else float("inf")) for index, start in enumerate(begun)]
+    starts = sorted(start for start, _ in runs)
     passing = [value for value in starts if ((queued + memoryWait + 2 * pace) < value < started)]
-    print("M5: waited", started - queued, "small starts:", [round(value - queued, 1) for value in starts], "passing:", passing, machine.succeed("cat /tmp/m5big"))
+    # The big job took its memory after it asked, and within the time a job needs to start before it wrote 'started'
+    window = (max(queued, started - 3 * pace), started)
+    covered = window[0]
+    for start, end in sorted(runs):
+        if (start <= covered):
+            covered = max(covered, end)
+    busy = (covered >= window[1])
+    early = (started - queued < memoryWait - 1)
+    print("M5: waited", started - queued, "early:", early, "small runs:", [(round(start - queued, 1), round(end - queued, 1)) for start, end in sorted(runs)], "passing:", passing, machine.succeed("cat /tmp/m5big"))
     assert "big=0" in machine.succeed("cat /tmp/m5big")
-    # Control: the stream alone kept it waiting until the gate; then it waited at most one small job's run and the time to start
-    assert started - queued >= memoryWait - 1, (queued, started)
+    # Before the gate it may start only when both small jobs had truly given back their memory: never while their stamped runs
+    # covered the whole moment it could have taken it. After the gate it waited at most one small job's run and the time to start
+    if early:
+        assert not busy, ("the big job started early while the small jobs held all memory", window, sorted(runs))
     assert started - queued <= memoryWait + 3 * pace + 6 * pace, (queued, started)
     assert passing == [], passing
-    # Control: small jobs did start while it waited
-    assert len([value for value in starts if (queued < value < started)]) >= 3, starts
+    # Control: when the gate decided, small jobs kept starting while it waited, at least three; a big job that found all memory
+    # free in the stream's first shared gap waited for none
+    if not early:
+        assert len([value for value in starts if (queued < value < started)]) >= 3, starts
 
 with case("M6: the gate is no turnstile: held at most memoryWaitSeconds, then the big job is refused; running jobs go on, waiting ones start") as afterwards:
     afterwards.append(lambda: openGate("m6-end", "m6long"))

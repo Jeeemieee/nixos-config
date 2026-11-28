@@ -248,9 +248,11 @@ with subtest("G4: two parallel jobs do not run at once, a parallel and an ordina
     print("G4 parallel and ordinary:", first, second)
     assert first[0] < second[1] and second[0] < first[1], (first, second)
 
-with subtest("V6: a job's sandbox is the agent's: the same mounts, the same answers"):
+with subtest("V6: a job's sandbox is the agent's except for the named read-only sysfs additions"):
     probe = (
         "findmnt -rn -o TARGET,VFS-OPTIONS | grep -v '^/run/worker ' | sort;"
+        # The empty network directory is on the root mount, so report its effective flags by its own name
+        ' if [ -d /sys/class/net ]; then test -z "$(ls -A /sys/class/net)" || exit 1; printf "/sys/class/net "; findmnt -rn -o VFS-OPTIONS -T /sys/class/net; fi;'
         " for p in . ../reports ../records $WORKER_SCRATCH ~ /tmp ~/.ssh /etc; do if touch $p/probe 2>/dev/null; then echo \"$p writable\"; rm -f $p/probe; else echo \"$p protected\"; fi; done;"
         " echo pid1=$(cat /proc/1/comm); if unshare --user true 2>/dev/null; then echo namespaces=allowed; else echo namespaces=refused; fi;"
         " if [ -e /run/user ] || [ -e /sys/fs/cgroup ] || [ -n \"${DBUS_SESSION_BUS_ADDRESS:-}\" ]; then echo session=visible; else echo session=hidden; fi"
@@ -259,7 +261,15 @@ with subtest("V6: a job's sandbox is the agent's: the same mounts, the same answ
     agent = machine.succeed(worker("a", "bash probe.sh"))
     queued = machine.succeed(worker("a", "queue run -- bash probe.sh"))
     print("V6 agent:", agent)
-    assert agent == queued, f"agent:\n{agent}\njob:\n{queued}"
+    # The approved job view adds only these two read-only paths; every other answer stays identical
+    shared = queued
+    for path in ("/sys/devices/system", "/sys/class/net"):
+        additions = [line for line in queued.splitlines(keepends=True) if line.startswith(f"{path} ")]
+        assert (len(additions) == 1), (path, queued)
+        flags = additions[0].split()[1].split(",")
+        assert (("ro" in flags) and ("rw" not in flags)), additions[0]
+        shared = shared.replace(additions[0], "", 1)
+    assert (agent == shared), f"agent:\n{agent}\njob:\n{queued}"
     for expected in ["pid1=bwrap", "namespaces=refused", "session=hidden", ". writable", "../records protected", "/etc protected"]:
         assert expected in agent, agent
     # Only the agent has the broker's socket
