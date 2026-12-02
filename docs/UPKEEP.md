@@ -19,7 +19,7 @@ In `nixos-config` the checks are `nix flake check`. In `nixos-secrets` the check
 
 Three things hold on NixOS whatever an agent is told or decides:
 
-1. **`.git` is read-only in every pi session** (`docs/MIMIR-VM.md`, section pi): an agent cannot stage, commit or push.
+1. **`.git` is read-only in every pi session** ([PI.md](PI.md)): an agent cannot stage, commit or push.
 2. **Protected files are read-only in a pi session** unless the user starts it with `pi --unlock`. The list is in `config-tool/protected.nix`:
 
    | Repository | Protected | Why |
@@ -60,7 +60,7 @@ Limits, stated plainly:
 
 1. Review the change (`git diff`), then `config commit "<message>"`: the checks run, protected changes ask for `yes`, the commit is pushed.
 2. On the NixOS machine itself: `config switch`. It builds the system of that commit and switches to it.
-3. From another machine, or to look before switching: `config build <host>` builds the system without touching the running one; `config build mimir-vm vm` builds the test VM.
+3. From another machine, or to look before switching: `config build <host>` builds the system without touching the running one; `config build <host> vm` selects the host's VM build output. This generic command does not make a physical host's disk or secrets configuration suitable for a trial VM.
 
 After a commit in `nixos-secrets`: `config update secrets` in this repository, commit, then switch.
 
@@ -92,7 +92,7 @@ Still possible: a session can replace or remove the shared login, which logs the
 
 - `pi-login-commands`: pi, asked a question with a login file whose key is a command, does not run it; an ordinary key is still used. Control: pi as nixpkgs builds it runs the command.
 - `pi-sandbox-location`: the protected files and the git hooks are refused when pi starts below a folder named `.git` that a session made inside the repository, and when the repository is shared with `--allow` or `--allow-ro` from another one; a start in the folder above the repository, and `--allow` of that folder or of a folder inside the repository, are refused with a message; the hooks of a second shared project and of a repository below the project are refused, and nothing the launcher opened reaches the session. Controls: in the repository itself; `--unlock`, also through `--allow`; an ordinary folder can be made.
-- `mimir-config` and `mimir-vm-config` hold the assertions by place and by value of point 4. Tried by hand, one change at a time in a copy (`config-guard` cannot build a whole configuration): an ordinary module that leaves a folder out of the backup, opens a port or replaces a check; a port opened and a trusted Nix user added in the workstation profile; the same exclusion under a made-up file name. Each makes `mimir-config` fail. A new root service from an ordinary module does not: see the limits.
+- `mimir-config` and `odin-config` hold the assertions by place and by value of point 4. Tried by hand, one change at a time in a copy (`config-guard` cannot build a whole configuration): an ordinary module that leaves a folder out of the backup, opens a port or replaces a check; a port opened and a trusted Nix user added in the workstation profile; the same exclusion under a made-up file name. Each makes `mimir-config` fail. A new root service from an ordinary module does not: see the limits.
 - `config-guard`, for a push, with the two hooks as git is given them: commits made through `config commit` or the commit hook are pushed without a question; a commit made with `--no-verify`, a merge, a fast-forward and a cherry-pick are each refused at the push until the content passed the checks, and then until the typed `yes` (refused on `no` and without a terminal), with the commits named; a new branch whose commits went through the guard and the removal of a branch pass.
 - `config-guard`, for changed modules: a commit that changes a module is refused on `no` and without a terminal, names the module, and is accepted on `yes`.
 - `pi-sandbox-protected-list`: the launcher with the real list, in copies of this repository and of the pinned `nixos-secrets`: every path the list names exists, each is refused (a file by adding a line, a folder by making a file in it), an ordinary file is changed, and with `--unlock` all are changed. It fails while the pin of `nixos-secrets` is older than a path the list names: `config update secrets`.

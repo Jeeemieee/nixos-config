@@ -53,8 +53,8 @@ in
   perSystem =
     { pkgs, ... }:
     let
-      # Reuse the exact SSH configuration produced for the test machine's user
-      user = topLevel.config.flake.nixosConfigurations.mimir-vm.config.home-manager.users.jeeemieee;
+      # Reuse the exact SSH configuration produced for the laptop's user
+      user = topLevel.config.flake.nixosConfigurations.mimir.config.home-manager.users.jeeemieee;
       sshConfig = user.home.file.".ssh/config".source;
     in
     {

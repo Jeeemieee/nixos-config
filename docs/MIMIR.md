@@ -6,7 +6,7 @@
 
 | Module | Contents | Shared with |
 | --- | --- | --- |
-| `nixos.workstation` (`modules/profiles/workstation.nix`) | The account, KDE Plasma, applications, VPN clients, Wi-Fi, rootless Docker, libvirt, the development tools; see [APPS.md](APPS.md) | `mimir-vm`, and later the desktop |
+| `nixos.workstation` (`modules/profiles/workstation.nix`) | The account, KDE Plasma, applications, VPN clients, Wi-Fi, rootless Docker, libvirt, the development tools; see [APPS.md](APPS.md) | `odin` |
 | `nixos.login-password` | The login password from nixos-secrets; accounts cannot be changed outside the configuration | Later the desktop |
 | `nixos.disk`, `nixos.boot` | Encrypted ZFS with snapshots, UEFI boot; see [DISK.md](DISK.md) | Physical machines |
 | `nixos.secure-boot` | Secure Boot with own keys; see [SECURE-BOOT.md](SECURE-BOOT.md) | Physical machines |
@@ -50,7 +50,7 @@ Not testable in a virtual machine, to be checked on the laptop after the install
 
 Also on the laptop only: a container with the graphics card (`docker run --rm --device nvidia.com/gpu=all <image> nvidia-smi`; containers from Ubuntu have to be created again); the touchpad (natural scrolling, tap to click, off while typing, right click in the bottom-right corner) and the mouse on the 3Dconnexion receiver (no acceleration), which Plasma sets per device; and the panel on every screen with the dock connected.
 
-Also to be checked on the laptop, because Ubuntu catches these keys before the user's VM window sees them (they pass in the automated test VM): `Meta+<number>` and `Meta+Shift+<number>` for the desktops, and `Alt+Space` with a web keyword such as `nixopt:programs.tmux`; and whether the KDE wallet asks for a password when Brave is opened. Also whether pipewire and KDE's crash reporter crash at logout, as they did in a virtual machine without a sound card.
+Also to be checked on the laptop (they pass in the automated test VM): `Meta+<number>` and `Meta+Shift+<number>` for the desktops, and `Alt+Space` with a web keyword such as `nixopt:programs.tmux`; and whether the KDE wallet asks for a password when Brave is opened. Also whether pipewire and KDE's crash reporter crash at logout, as they did in a virtual machine without a sound card.
 
 ### Checked on the laptop
 

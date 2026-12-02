@@ -1,7 +1,7 @@
 # Personal workstation
 #
 # What it is    The account, desktop, applications and services shared by every personal machine
-# Who uses it   Both hosts, the laptop (mimir) and the test VM (mimir-vm), by importing nixos.workstation
+# Who uses it   Both hosts, the laptop (mimir) and the gaming desktop (odin), by importing nixos.workstation
 # A host adds   Its hardware, disk, state version and the secrets key needed by Wi-Fi and Tailscale
 # Protected     Yes: this file sets the account, sudo and the firewall (docs/UPKEEP.md)
 { config, ... }:

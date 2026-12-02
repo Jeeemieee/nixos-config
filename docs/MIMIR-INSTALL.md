@@ -67,7 +67,7 @@ It asks for the disk passphrase twice, creates the layout, and ends with **this 
 ### A3. Enrol the laptop's key (host terminal)
 
 1. In `~/repos/nixos-secrets/.sops.yaml`:
-   - under `keys:`, below the line of `&mimir-vm`, add a line `  - &mimir <the key from A2>`;
+   - under `keys:`, add a line `  - &mimir <the key from A2>`;
    - in the rule of `secrets/shared.yaml` and in the rule of `secrets/mimir.yaml`, add a line `          - *mimir` below `- *recovery`.
 2. Open the tools:
 

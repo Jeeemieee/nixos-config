@@ -42,8 +42,8 @@ in
   perSystem =
     { pkgs, ... }:
     let
-      # Inspect the exact SSH text produced for the test machine's user
-      user = topLevel.config.flake.nixosConfigurations.mimir-vm.config.home-manager.users.jeeemieee;
+      # Inspect the exact SSH text produced for the laptop's user
+      user = topLevel.config.flake.nixosConfigurations.mimir.config.home-manager.users.jeeemieee;
       declared = user.home.file.".ssh/config".text;
 
       # Model a private list that tries to weaken the declared GitHub settings

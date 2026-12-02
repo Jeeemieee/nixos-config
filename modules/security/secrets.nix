@@ -1,10 +1,10 @@
 # Secret decryption identity
 #
-# What it is    sops-nix with one local age key, strict key permissions and an enrolment test module
-# Who uses it   NixOS hosts by importing nixos.secrets; the test VM also imports nixos.secrets-test
+# What it is    sops-nix with one local age key and strict key permissions
+# Who uses it   NixOS hosts by importing nixos.secrets
 # A host adds   Its public age recipient to the encrypted files in nixos-secrets before enabling real secrets
 # Protected     Yes: this controls the private decryption key and secret activation (docs/SECRETS.md)
-{ inputs, ... }@topLevel:
+{ inputs, ... }:
 {
   ## Part 1. Shared sops-nix module
   flake.modules.nixos.secrets =
@@ -74,24 +74,5 @@
 
       # Allow local public-recipient inspection without exposing the private identity
       environment.systemPackages = [ pkgs.age ];
-    };
-
-  ## Part 2. Enrolment test module
-  flake.modules.nixos.secrets-test =
-    { config, lib, ... }:
-    {
-      # Exercise the same identity provisioning as a real host
-      imports = [ topLevel.config.flake.modules.nixos.secrets ];
-
-      # Decrypt one harmless value only after the test host's public recipient is enrolled
-      sops.secrets = {
-        bootstrap-test = {
-          sopsFile = "${inputs.nixos-secrets}/secrets/test.yaml";
-          key = "message";
-          owner = "root";
-          group = "root";
-          mode = "0400";
-        };
-      };
     };
 }

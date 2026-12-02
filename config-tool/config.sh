@@ -306,8 +306,8 @@ commit() {
   git push
 }
 
-# The version of a package in the system the virtual machine is built from
-packageVersion() { nixCommand eval --raw "path:$root#nixosConfigurations.mimir-vm.pkgs.$1.version" 2> /dev/null || echo unknown; }
+# The version of a package in the laptop's package set
+packageVersion() { nixCommand eval --raw "path:$root#nixosConfigurations.mimir.pkgs.$1.version" 2> /dev/null || echo unknown; }
 
 update() {
   [ -e flake.nix ] || die "update is for nixos-config"

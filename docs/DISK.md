@@ -1,6 +1,6 @@
 # Disk layout and snapshots
 
-`modules/storage/disk.nix` defines `nixos.disk`: the encrypted ZFS system disk for physical machines, with its snapshot policy. `modules/boot/uefi.nix` defines `nixos.boot`: UEFI boot with systemd-boot. The physical hosts `mimir` and `odin` use them; the test VM `mimir-vm` keeps its own simple disk.
+`modules/storage/disk.nix` defines `nixos.disk`: the encrypted ZFS system disk for physical machines, with its snapshot policy. `modules/boot/uefi.nix` defines `nixos.boot`: UEFI boot with systemd-boot. The physical hosts `mimir` and `odin` use them.
 
 ## Physical layouts
 

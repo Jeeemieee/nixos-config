@@ -6,7 +6,7 @@
 
 | Module | Contents | Shared with |
 | --- | --- | --- |
-| `nixos.workstation` | The account, KDE Plasma, ordinary applications, VPN clients, Wi-Fi, rootless Docker, libvirt and development tools; see [APPS.md](APPS.md) | `mimir`, `mimir-vm` |
+| `nixos.workstation` | The account, KDE Plasma, ordinary applications, VPN clients, Wi-Fi, rootless Docker, libvirt and development tools; see [APPS.md](APPS.md) | `mimir` |
 | `nixos.gaming` | Steam, Proton-GE, Gamescope, GameMode, MangoHud, Heroic, Lutris, Ludusavi, AMD/Mesa graphics and the Windows reboot entry | Odin only |
 | `nixos.login-password` | The login password from `secrets/shared.yaml`; accounts are immutable | Physical machines |
 | `nixos.disk`, `nixos.boot` | A 2 GiB EFI partition, a real 200 GiB unallocated Windows gap, random-key swap and encrypted ZFS; see [DISK.md](DISK.md) | Physical machines, with host-specific geometry |

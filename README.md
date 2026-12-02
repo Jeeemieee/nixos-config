@@ -1,13 +1,16 @@
 # Mimir: personal NixOS configuration
 
-NixOS configuration for `jeeemieee`. Three hosts share one workstation profile: `mimir`, the laptop; `mimir-vm`, its temporary test VM; and `odin`, the prepared gaming desktop.
+NixOS configuration for `jeeemieee`. Two hosts share one workstation profile: `mimir`, the laptop, and `odin`, the prepared gaming desktop.
 
 - **[Mimir, the laptop](docs/MIMIR.md)**: what the laptop host is made of, its hardware, and what is tested where
-- **[Mimir VM](docs/MIMIR-VM.md)**: build, launch, change and validate the VM
 - **[Odin, the gaming desktop](docs/ODIN.md)**: gaming, AMD graphics, dual boot, backup and restricted remote access
 - **[Installing Odin](docs/ODIN-INSTALL.md)**: NixOS first, Windows 11 second in the reserved gap, then Secure Boot
 - **[Applications](docs/APPS.md)**: installed programs and how to add more
 - **[Development environments](docs/DEV-ENVIRONMENTS.md)**: per-project Python, C/C++/Fortran, PETSc and CUDA from building blocks
+- **[VSCodium](docs/EDITOR.md)**: the declared editor, extensions and project tooling
+- **[direnv](docs/DIRENV.md)**: loading project environments and reviewing changes before reloading
+- **[pi](docs/PI.md)**: the coding agent's sandbox and declared configuration
+- **[Shared configuration](docs/CONFIGURATION.md)**: the module architecture and validation
 - **[Several agents on one machine](docs/WORKERS.md)**: a copy, a folder and a scratch area per pi worker, a job queue that runs each job in its worker's view, roles, and limits on memory and cores
 - **[Disk layout and snapshots](docs/DISK.md)**: the encrypted ZFS disk for physical machines, and how to restore files
 - **[Backup](docs/BACKUP.md)**: the hourly restic backup of `/home` to the home server, and how to restore
@@ -22,7 +25,7 @@ Every file under `modules/` is a [flake-parts](https://flake.parts) module, disc
 
 | Path | Contents |
 | --- | --- |
-| `modules/hosts/` | `mimir` (laptop), `mimir-vm` (test VM) and `odin` (gaming desktop): composition, hardware facts and state versions |
+| `modules/hosts/` | `mimir` (laptop) and `odin` (gaming desktop): composition, hardware facts and state versions |
 | `modules/profiles/` | `workstation`: the shared account, desktop, applications and services; `gaming`: Odin's launchers and AMD support |
 | `modules/hardware/`, `modules/users/` | Laptop services, NVIDIA, DisplayLink; the login password from secrets |
 | `modules/apps/` | Desktop applications, fonts and default applications |

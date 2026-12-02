@@ -152,7 +152,7 @@
         users = cfg.services.openssh.settings.AllowUsers or null;
       };
 
-      # The two current hosts admit nothing at all
+      # Mimir admits nothing at all
       closedIngressPolicy =
         policy:
         !policy.ssh
@@ -285,6 +285,12 @@
         let
           # Use short names for the parts inspected repeatedly below
           cfg = host.config;
+          # sops-nix expresses root either by name or, by default, as owner/group null with uid/gid 0
+          rootOnly =
+            s:
+            (s.owner == "root" || (s.owner == null && s.uid == 0))
+            && (s.group == "root" || (s.group == null && s.gid == 0))
+            && s.mode == "0400";
           user = cfg.home-manager.users.jeeemieee;
           vscode = user.programs.vscodium;
           editor = vscode.profiles.default;
@@ -312,7 +318,6 @@
         assert
           builtins.attrNames config.flake.nixosConfigurations == [
             "mimir"
-            "mimir-vm"
             "odin"
           ];
         assert !cfg.services.displayManager.autoLogin.enable;
@@ -330,6 +335,15 @@
         assert cfg.sops.useSystemdActivation;
         assert cfg.systemd.services.sops-age-key.serviceConfig.StateDirectoryMode == "0700";
         assert cfg.systemd.services.sops-age-key.serviceConfig.UMask == "0077";
+        # Check shared secret metadata and identity ordering on every surviving workstation
+        # The host checks below also require each host's own Tailscale ciphertext file
+        assert cfg.sops.secrets.tailscale_authkey.key == "tailscale_authkey";
+        assert
+          lib.hasSuffix "/secrets/shared.yaml" cfg.sops.secrets.wifi_env.sopsFile
+          && cfg.sops.secrets.wifi_env.key == "wifi_env";
+        assert rootOnly cfg.sops.secrets.tailscale_authkey && rootOnly cfg.sops.secrets.wifi_env;
+        assert cfg.systemd.services.sops-age-key.requiredBy == [ "sops-install-secrets.service" ];
+        assert builtins.elem "sops-install-secrets.service" cfg.systemd.services.sops-age-key.before;
         assert cfg.home-manager.useGlobalPkgs && cfg.home-manager.useUserPackages;
         assert vscode.enable && !vscode.mutableExtensionsDir;
         assert vscode.package.pname == "vscodium";
@@ -601,25 +615,6 @@
     in
     {
       ## Part 3. Host policy checks
-      # Check the test VM policy and ensure it shares nothing except the host's read-only Nix store
-      checks.mimir-vm-config =
-        let
-          vm = config.flake.nixosConfigurations.mimir-vm.config;
-        in
-        assert workstationPolicy config.flake.nixosConfigurations.mimir-vm;
-        assert closedIngressPolicy (ingressOf vm);
-        assert builtins.all (policy: !(closedIngressPolicy policy)) closedIngressControls;
-        assert vm.virtualisation.forwardPorts == [ ];
-        assert builtins.attrNames vm.virtualisation.sharedDirectories == [ "nix-store" ];
-        assert vm.virtualisation.sharedDirectories.nix-store.source == "/nix/store";
-        assert builtins.elem "ro" vm.fileSystems."/nix/.ro-store".options;
-        assert !vm.virtualisation.writableStoreUseTmpfs;
-        assert vm.home-manager.users.jeeemieee.systemd.user.services ? mimir-vm-display;
-        assert vm.users.users.jeeemieee.initialPassword == "mimir";
-        pkgs.runCommand "mimir-vm-config-check" { } ''
-          touch "$out"
-        '';
-
       # Check the physical host policy, secret-backed login, encrypted disk, Secure Boot and hardware
       checks.mimir-config =
         let
@@ -830,12 +825,12 @@
 
       ## Part 4. Editor binary check
       # Require every native editor extension binary to be x86-64 and loadable from the Nix store
-      checks.mimir-vm-editor-binaries =
+      checks.editor-binaries =
         let
-          user = config.flake.nixosConfigurations.mimir-vm.config.home-manager.users.jeeemieee;
+          user = config.flake.nixosConfigurations.mimir.config.home-manager.users.jeeemieee;
           extensions = user.home.file.".vscode-oss/extensions".source;
         in
-        pkgs.runCommand "mimir-vm-editor-binaries-check"
+        pkgs.runCommand "editor-binaries-check"
           {
             nativeBuildInputs = [
               pkgs.jq
@@ -901,66 +896,29 @@
 
       ## Part 5. Network certificate check
       # Match the eduroam root and intermediate certificates published by the CAT profile
-      checks.mimir-vm-eduroam-ca =
-        pkgs.runCommand "mimir-vm-eduroam-ca-check" { nativeBuildInputs = [ pkgs.openssl ]; }
-          ''
-            ## Step 1. Split the bundle into one file per certificate
-            bundle=${
-              config.flake.nixosConfigurations.mimir-vm.config.networking.networkmanager.ensureProfiles.profiles.eduroam."802-1x".ca-cert
-            }
-            # Ignore comment lines between certificates
-            awk '/-----BEGIN CERTIFICATE-----/ { n++; file = "cert-" n } file { print > file } /-----END CERTIFICATE-----/ { file = "" }' "$bundle"
-            ## Step 2. Calculate the actual certificate fingerprints
-            for cert in cert-*; do
-              openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2
-            done | sort > actual
-            ## Step 3. Compare with the independently published fingerprints
-            printf '%s\n' \
-              5B:67:8D:C4:40:95:A5:28:95:B6:3B:31:F2:72:27:F4:B3:6C:3E:34:74:91:BF:2B:FA:69:18:37:A5:FB:8C:79 \
-              D9:5D:0E:8E:DA:79:52:5B:F9:BE:B1:1B:14:D2:10:0D:32:94:98:5F:0C:62:D9:FA:BD:9C:D9:99:EC:CB:7B:1D \
-              | sort > expected
-            diff expected actual
-            touch "$out"
-          '';
+      checks.eduroam-ca = pkgs.runCommand "eduroam-ca-check" { nativeBuildInputs = [ pkgs.openssl ]; } ''
+        ## Step 1. Split the bundle into one file per certificate
+        bundle=${
+          config.flake.nixosConfigurations.mimir.config.networking.networkmanager.ensureProfiles.profiles.eduroam."802-1x".ca-cert
+        }
+        # Ignore comment lines between certificates
+        awk '/-----BEGIN CERTIFICATE-----/ { n++; file = "cert-" n } file { print > file } /-----END CERTIFICATE-----/ { file = "" }' "$bundle"
+        ## Step 2. Calculate the actual certificate fingerprints
+        for cert in cert-*; do
+          openssl x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2
+        done | sort > actual
+        ## Step 3. Compare with the independently published fingerprints
+        printf '%s\n' \
+          5B:67:8D:C4:40:95:A5:28:95:B6:3B:31:F2:72:27:F4:B3:6C:3E:34:74:91:BF:2B:FA:69:18:37:A5:FB:8C:79 \
+          D9:5D:0E:8E:DA:79:52:5B:F9:BE:B1:1B:14:D2:10:0D:32:94:98:5F:0C:62:D9:FA:BD:9C:D9:99:EC:CB:7B:1D \
+          | sort > expected
+        diff expected actual
+        touch "$out"
+      '';
 
-      ## Part 6. Full system builds
-      # Build both system closures because nix flake check otherwise only evaluates their configurations
-      checks.mimir-vm-system = config.flake.nixosConfigurations.mimir-vm.config.system.build.toplevel;
+      ## Part 6. Full system build
+      # This closure also builds the manifests that validate Mimir's and the shared ciphertext
+      # Odin's generated-input system check lives in modules/hosts/odin/checks.nix
       checks.mimir-system = config.flake.nixosConfigurations.mimir.config.system.build.toplevel;
-
-      ## Part 7. Secret manifest check
-      # Validate the enabled test secret and retain coverage of enrolment-only mode
-      checks.mimir-vm-secrets =
-        let
-          vm = config.flake.nixosConfigurations.mimir-vm.config;
-          secret = vm.sops.secrets.bootstrap-test;
-          # sops-nix expresses root either by name or, by default, as owner/group null with uid/gid 0
-          rootOnly =
-            s:
-            (s.owner == "root" || (s.owner == null && s.uid == 0))
-            && (s.group == "root" || (s.group == null && s.gid == 0))
-            && s.mode == "0400";
-        in
-        assert
-          builtins.attrNames vm.sops.secrets == [
-            "bootstrap-test"
-            "tailscale_authkey"
-            "wifi_env"
-          ];
-        # Per-host secrets come from secrets/<hostname>.yaml, shared ones from secrets/shared.yaml
-        assert
-          lib.hasSuffix "/secrets/mimir-vm.yaml" vm.sops.secrets.tailscale_authkey.sopsFile
-          && vm.sops.secrets.tailscale_authkey.key == "tailscale_authkey";
-        assert
-          lib.hasSuffix "/secrets/shared.yaml" vm.sops.secrets.wifi_env.sopsFile
-          && vm.sops.secrets.wifi_env.key == "wifi_env";
-        assert rootOnly vm.sops.secrets.tailscale_authkey && rootOnly vm.sops.secrets.wifi_env;
-        assert secret.key == "message";
-        assert secret.owner == "root" && secret.group == "root";
-        assert secret.mode == "0400";
-        assert secret.path == "/run/secrets/bootstrap-test";
-        assert vm.systemd.services.sops-age-key.requiredBy == [ "sops-install-secrets.service" ];
-        assert builtins.elem "sops-install-secrets.service" vm.systemd.services.sops-age-key.before;
-        vm.system.build.sops-nix-manifest;
     };
 }

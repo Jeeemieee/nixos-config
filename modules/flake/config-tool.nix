@@ -165,7 +165,7 @@ in
             expect "a build of the checked commit" "$(outcome yes $config build mimir)" accepted
             expect "what was built" "$(cat "$HOME/build-arguments")" "nixCommand build --out-link $repo/result path:<commit>#nixosConfigurations.mimir.config.system.build.toplevel INSTALL_FLAKE="
             expect "the built content" "$(cd "$HOME/built" && find . -type f | sort | tr '\n' ' ')" "$(git ls-files | grep -vx link | sed 's|^|./|' | sort | tr '\n' ' ')"
-            expect "the virtual machine of a host" "$(outcome yes $config build mimir-vm vm && cat "$HOME/build-arguments")" "$(printf 'accepted\n%s' "nixCommand build --out-link $repo/result path:<commit>#nixosConfigurations.mimir-vm.config.system.build.vm INSTALL_FLAKE=")"
+            expect "the virtual machine of a host" "$(outcome yes $config build mimir vm && cat "$HOME/build-arguments")" "$(printf 'accepted\n%s' "nixCommand build --out-link $repo/result path:<commit>#nixosConfigurations.mimir.config.system.build.vm INSTALL_FLAKE=")"
             expect "the switch" "$(outcome yes $config switch && cat "$HOME/build-arguments")" "$(printf 'accepted\n%s' "nixos-rebuild switch --flake path:<commit>#$(hostname) --ask-sudo-password INSTALL_FLAKE=")"
             expect "the install tool" "$(outcome yes $config install start mimir --image disk.raw && cat "$HOME/build-arguments")" "$(printf 'accepted\n%s' "nixCommand run path:<commit>#install -- start mimir --image disk.raw INSTALL_FLAKE=<commit>")"
             echo later >> notes.md

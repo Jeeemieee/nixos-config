@@ -13,7 +13,7 @@
       # Without an x86-64 library, direct kernels fail
       # The extension then falls back to a separate Jupyter server
       # Fetch the Linux x86-64 VSIX, keep its glibc library and patch that library for the Nix store
-      # When mimir-vm-config reports a mismatch, copy nixpkgs' new version here and refresh the hash
+      # When mimir-config reports a mismatch, copy nixpkgs' new version here and refresh the hash
       # Remove this override when nixpkgs itself fetches the Linux x86-64 VSIX
       jupyterVersion = "2025.9.1";
       jupyter = pkgs.vscode-extensions.ms-toolsai.jupyter.overrideAttrs (old: {

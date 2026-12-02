@@ -47,10 +47,10 @@ Versions are not listed here: they are whatever the current `flake.lock` pins, a
 | tmux | `homeManager.cli` | `tmux` | no | `programs.tmux`, with mouse support and 50 000 lines of history; keeps shells and long runs alive when a terminal closes (`Ctrl+b d` detaches, `tmux attach` returns) | None |
 | ncdu | `homeManager.cli` | `ncdu` | no | Package; shows what takes space in a folder such as `~/scratch` | None |
 | Baobab (Disk Usage Analyzer) | `homeManager.cli` | `baobab` | no | Package; the graphical counterpart of ncdu | None |
-| pi (coding agent) | `homeManager.pi` | `pi-coding-agent` from nixos-unstable | no | Only as the sandboxed launcher `pi`; version check off, `pi update` points to Nix; instructions, settings and five extensions declared read-only (see [MIMIR-VM.md](MIMIR-VM.md#pi)) | Logins, sessions |
+| pi (coding agent) | `homeManager.pi` | `pi-coding-agent` from nixos-unstable | no | Only as the sandboxed launcher `pi`; version check off, `pi update` points to Nix; instructions, settings and five extensions declared read-only (see [PI.md](PI.md)) | Logins, sessions |
 | Raspberry Pi Imager | `homeManager.rpi` | `rpi-imager` | no | Package | Settings |
 
-VSCodium (`homeManager.vscode`, `vscodium`) is described in [MIMIR-VM.md](MIMIR-VM.md#vscodium); Okular comes with Plasma.
+VSCodium (`homeManager.vscode`, `vscodium`) is described in [EDITOR.md](EDITOR.md); Okular comes with Plasma.
 
 `nixos.desktop-kde` sets `NIXOS_OZONE_WL=1`, so the Electron and Chromium apps (VSCodium, Brave, Obsidian, Discord, Bitwarden, Spotify, Teams) run natively on Wayland.
 
@@ -91,7 +91,7 @@ System services come from NixOS modules in `modules/services/`, imported by the 
 | libvirt, virt-manager | `nixos.libvirt` | `virtualisation.libvirtd`, `programs.virt-manager`; users need the `libvirtd` group, set by the workstation profile | VMs, networks, storage pools |
 | Odin SSH server | `nixos.tailscale-ssh-server` | OpenSSH with no global firewall port; TCP 22 only on `tailscale0`, one user, public keys only | Host keys; approved user public key from private input |
 
-Docker is rootless because membership of a `docker` group is equivalent to root: any process of that user could start a container that mounts the whole disk. Rootless containers only have the user's own permissions. `mimir-vm-config` rejects a root daemon or `docker` group members. The `libvirtd` group is similarly powerful and must stay out of sandboxes.
+Docker is rootless because membership of a `docker` group is equivalent to root: any process of that user could start a container that mounts the whole disk. Rootless containers only have the user's own permissions. `mimir-config` and `odin-config` reject a root daemon or `docker` group members. The `libvirtd` group is similarly powerful and must stay out of sandboxes.
 
 ## GitHub access
 
@@ -207,20 +207,20 @@ The declared defaults win at every activation: Home Manager replaces `mimeapps.l
 1. Check that the package exists in the pinned nixpkgs, and note its version, unfree status and `.desktop` files. From the repository, with `<attr>` replaced:
 
    ```bash
-   vm='nixosConfigurations.mimir-vm'
+   host='nixosConfigurations.mimir'
    nix --extra-experimental-features 'nix-command flakes' \
-     eval --raw "path:$PWD#$vm.pkgs.<attr>.version"
+     eval --raw "path:$PWD#$host.pkgs.<attr>.version"
    ```
 
 2. Add it to the fitting module in `modules/apps/`, or create a new file there that defines a new `flake.modules.homeManager.<name>` (or `flake.modules.nixos.<name>` for system-level programs). Every file under `modules/` must be a flake-parts module
 3. Import a new module in the workstation profile (`modules/profiles/workstation.nix`), which both hosts share
 4. Add a row to the table above
-5. Commit and rebuild as [UPKEEP.md](UPKEEP.md) describes (`config commit`, then `config switch` on the laptop or `config build mimir-vm vm` for the test VM)
+5. Commit and rebuild as [UPKEEP.md](UPKEEP.md) describes (`config commit`, then `config switch` on the workstation or `config build <host>` to build without switching)
 
 ## Add an unfree program
 
 Unfree software is limited to an explicit allowlist. Evaluation fails with nixpkgs' "has an unfree license" error for anything else.
 
 1. Add the package's name (`lib.getName`, usually the attribute name) to `allowUnfreePredicate` in `modules/flake/nixpkgs.nix`
-2. Add the same name to `unfreeAllowed` in `modules/flake/checks.nix`; `mimir-vm-config` rejects unfree packages that are not on that list
+2. Add the same name to `unfreeAllowed` in `modules/flake/checks.nix`; `mimir-config` and `odin-config` reject unfree packages that are not on that list
 3. Follow the steps in [Add a program](#add-a-program), and mark it unfree in the table

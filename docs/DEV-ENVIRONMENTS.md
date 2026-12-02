@@ -29,7 +29,7 @@ The template keeps the environment in `environment/`: `environment/nix/` holds o
 
 A project's flake names the blocks as `inputs.blocks.url = "github:Jeeemieee/nixos-config?dir=dev-env";`. The old address without `?dir=dev-env` still works, but its lock carries every input of this repository.
 
-Choose the blocks in `environment/nix/flake.nix`, then `direnv allow` and `nix-direnv-reload`; run `nix-direnv-reload` again after every change of `flake.nix` or `flake.lock`, since the environment is not reloaded by itself (see [MIMIR-VM.md](MIMIR-VM.md), direnv). The template's `README.md` describes the Python steps: `uv venv --system-site-packages` once, then `uv add <package>`; the numerics packages come from the shell and are listed under `exclude-dependencies` in `pyproject.toml`, so uv does not install its own copies.
+Choose the blocks in `environment/nix/flake.nix`, then `direnv allow` and `nix-direnv-reload`; run `nix-direnv-reload` again after every change of `flake.nix` or `flake.lock`, since the environment is not reloaded by itself (see [DIRENV.md](DIRENV.md)). The template's `README.md` describes the Python steps: `uv venv --system-site-packages` once, then `uv add <package>`; the numerics packages come from the shell and are listed under `exclude-dependencies` in `pyproject.toml`, so uv does not install its own copies.
 
 Update the blocks of a project with `nix flake update blocks`, then delete `.venv` and create it again.
 
