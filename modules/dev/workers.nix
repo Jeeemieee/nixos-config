@@ -955,6 +955,13 @@ in
             pyflakes ${../../workers/test-bundle.py}
             cp ${../../workers/test-bundle.py} "$out"
           '';
+      # The large-file bundle reproduction stays focused and is checked before its VM loads it
+      bundleLargeTestProgram =
+        pkgs.runCommand "test-bundle-large.py" { nativeBuildInputs = [ pkgs.python3Packages.pyflakes ]; }
+          ''
+            pyflakes ${../../workers/test-bundle-large.py}
+            cp ${../../workers/test-bundle-large.py} "$out"
+          '';
       # The B5 installed access test stays outside the already near-limit roles script and is checked before the VM loads it
       accessTestProgram =
         pkgs.runCommand "test-access.py" { nativeBuildInputs = [ pkgs.python3Packages.pyflakes ]; }
@@ -1365,6 +1372,52 @@ in
           user = "${user}"
         ''
         + builtins.readFile ../../workers/test-starts.py;
+      };
+
+      # A large changed blob through the manager's bounded bundle and diff scopes
+      checks.workers-bundle = pkgs.testers.runNixOSTest {
+        name = "workers-bundle";
+        skipTypeCheck = true;
+        nodes.machine =
+          { config, pkgs, ... }:
+          {
+            imports = [ topLevel.flake.modules.nixos.workers ];
+            virtualisation = {
+              memorySize = 2048;
+              cores = 2;
+              diskSize = 2048;
+              restrictNetwork = true;
+            };
+            # The reproduction deliberately reaches a scope's memory limit
+            boot.kernel.sysctl."vm.panic_on_oom" = 0;
+            users.users.${user} = {
+              isNormalUser = true;
+              uid = 1000;
+              linger = true;
+            };
+            hostSpec.workers = {
+              inherit user;
+              roleFiles = standInRoles;
+              totalMemory = "1536M";
+              agentsMemory = "768M";
+              inherit (neutralMemory 768 2) jobsMemory memoryUnit jobMemory;
+              agentMemory = "512M";
+              bundleMiB = 64;
+            };
+            environment.systemPackages = [
+              (standIn config)
+              pkgs.git
+              pkgs.bubblewrap
+            ];
+          };
+        globalTimeout = emulatedTimeout;
+        testScript = ''
+          bundleLargeTest = "${bundleLargeTestProgram}"
+          bundleLargeScope = {}
+          exec(compile(open(bundleLargeTest).read(), bundleLargeTest, "exec"), bundleLargeScope)
+          bundleLargeScope["runBundleLargeTest"](machine, "${user}")
+          print(machine.succeed("sudo -u ${user} env XDG_RUNTIME_DIR=/run/user/1000 ${pkgs.python3}/bin/python3 ${bundleLargeTestProgram} ${../../workers/broker.py} ${../../workers/open-checked.py}"))
+        '';
       };
 
       # Installed remembered starts, manager reads and bundles together, on plain folders

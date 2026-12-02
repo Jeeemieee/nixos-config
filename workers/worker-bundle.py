@@ -107,6 +107,9 @@ def create(
         "core.hooksPath=/dev/null",
         "-c",
         "pack.threads=1",
+        # Window and cache caps cannot bound one large delta pair; stream large blobs whole instead
+        "-c",
+        "core.bigFileThreshold=16m",
         "-c",
         "pack.windowMemory=32m",
         "-c",

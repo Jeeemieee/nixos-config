@@ -408,12 +408,12 @@ class Broker:
         _repoParts_ = [_branch_, _name_, "repo"]
         _repo_ = os.path.join(self.workersRoot, *_repoParts_)
         _unit_ = f"worker-bundle-{os.getpid()}-{threading.get_native_id()}-{time.monotonic_ns()}"
+        # Keep failed scopes until their OOM result is read; successful scopes are collected automatically
         _sandbox_ = [
             self.config["systemdRun"],
             "--user",
             "--scope",
             "--quiet",
-            "--collect",
             "--expand-environment=no",
             f"--unit={_unit_}",
             "--slice=workers-jobs.slice",
@@ -492,6 +492,11 @@ class Broker:
                     break
 
         ## Step 5. Stop an over-limit or late scope, then classify the creator's bounded result
+        if (_refusal_ is None):
+            try:
+                _status_ = _process_.wait(timeout=max(0.1, _deadline_ - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                _refusal_ = f"the bundle did not finish within {self.config['requestSeconds']} seconds"
         if (_refusal_ is not None):
             subprocess.run(
                 [self.config["systemctl"], "--user", "kill", "--kill-whom=all", f"{_unit_}.scope"],
@@ -499,27 +504,41 @@ class Broker:
                 stderr=subprocess.DEVNULL,
                 check=False,
             )
-            _process_.wait()
-            raise Refused(_refusal_)
+            _status_ = _process_.wait()
+        if (_status_ == 0) and (_refusal_ is None):
+            return {"bytes": _bytes_, "ref": _reference_}
         try:
-            _status_ = _process_.wait(timeout=max(0.1, _deadline_ - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            subprocess.run(
-                [self.config["systemctl"], "--user", "kill", "--kill-whom=all", f"{_unit_}.scope"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+            if (_refusal_ is not None):
+                raise Refused(_refusal_)
+            _errorText_ = _error_.decode(errors="replace").strip()
+            if (_status_ == 3):
+                raise Refused(f"the worker copy has no committed ref {_reference_}")
+            if (_status_ == 4) and ("no-shared-project-commit" in _errorText_):
+                raise Refused("the worker's copy shares no commit with the user's project")
+            # A signal alone proves no memory stop; read the retained scope's authoritative result instead
+            _result_ = subprocess.run(
+                [self.config["systemctl"], "--user", "show", "--property=Result", "--value", f"{_unit_}.scope"],
+                capture_output=True,
+                text=True,
+                timeout=self.config["requestSeconds"],
                 check=False,
             )
-            _process_.wait()
-            raise Refused(f"the bundle did not finish within {self.config['requestSeconds']} seconds")
-        _errorText_ = _error_.decode(errors="replace")
-        if (_status_ == 3):
-            raise Refused(f"the worker copy has no committed ref {_reference_}")
-        if (_status_ == 4) and ("no-shared-project-commit" in _errorText_):
-            raise Refused("the worker's copy shares no commit with the user's project")
-        if (_status_ != 0):
-            raise Refused("git could not create the bundle safely")
-        return {"bytes": _bytes_, "ref": _reference_}
+            if (_result_.returncode == 0) and (_result_.stdout.strip() == "oom-kill"):
+                _reason_ = "the bundle was stopped at its memory limit of 128 MiB"
+            else:
+                _reason_ = f"git could not create the bundle safely (exit status {_status_})"
+            if _errorText_:
+                _reason_ += f": {_errorText_}"
+            raise Refused(_reason_)
+        finally:
+            # Release the failed unit after classification, including size and time refusals
+            subprocess.run(
+                [self.config["systemctl"], "--user", "reset-failed", f"{_unit_}.scope"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=self.config["requestSeconds"],
+                check=False,
+            )
 
     def _workerRead(
         self,
