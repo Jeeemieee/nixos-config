@@ -82,15 +82,6 @@ inProject() {
   esac
 }
 
-# Whether a worker's folder carries the mark of a removal now; the list that is read below may be older
-marked() {
-  local dataset mark
-  while IFS=$'\t' read -r dataset _ _ mark; do
-    if [ "$dataset" = "$workersDataset/$1/$2/$3" ] && [[ $mark =~ ^[0-9]+$ ]]; then return 0; fi
-  done < <("${helper[@]}" status)
-  return 1
-}
-
 # Size of a folder or area: from the dataset, or measured on a machine with plain folders
 declare -A used retired
 if [ "${#helper[@]}" -gt 0 ]; then
@@ -307,8 +298,7 @@ case "$action" in
     fi
     [ "${#helper[@]}" -gt 0 ] || die "workers are plain folders on this machine: a removal that can be undone needs the datasets"
     # What is kept for good: the records of its runs, its reports and its task. Links are copied as links, never followed
-    archive=$folders/$project/archive/$branch-$name-$(date +%Y%m%d-%H%M%S)
-    mkdir -p "$archive"
+    archive=$(mktemp -d "$folders/$project/archive/$branch-$name-$(date +%Y%m%d-%H%M%S)-XXXXXX") || die "could not create an archive for $project/$branch/$name; the worker was not removed"
     for part in records reports; do
       if [ -d "$folders/$project/$branch/$name/$part" ]; then cp -rP "$folders/$project/$branch/$name/$part" "$archive/"; fi
     done

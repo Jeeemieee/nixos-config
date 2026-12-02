@@ -47,7 +47,6 @@ Rules:
       "lastRun": 1794646000,
       "memory": { "used": 410000000, "limit": 3221225472, "peak": 900000000 },
       "cpu": { "share": 0.4, "seconds": 812 },
-      "gpuMemory": { "used": 0 },
       "folder": { "used": 300000000, "limit": 10737418240 },
       "scratch": { "used": 4200000000, "limit": 53687091200 },
       "places": {
@@ -58,7 +57,7 @@ Rules:
         "scratch": "/home/test/scratch/workers/alpha/solver/w1"
       },
       "jobs": [
-        { "mode": "run", "since": 1794649000, "state": "running", "memory": { "used": 5200000000, "peak": 6100000000 }, "cpu": { "share": 7.6 }, "command": "pytest tests/solver" }
+        { "mode": "run", "since": 1794649000, "state": "running", "memory": { "used": 5200000000, "peak": 6100000000, "limit": 6442450944 }, "cpu": { "share": 7.6 }, "command": "pytest tests/solver" }
       ],
       "steps": {
         "done": 3, "total": 7, "current": "Add the boundary term to the residual", "changed": 1794648500, "source": "claimed",
@@ -88,13 +87,13 @@ Rules:
 | `machine.agentsCpu` | Added. The processor share of all agents together against their shared limit, in processors. A single agent or job has no processor limit of its own, so `workers[].cpu` and `jobs[].cpu` have none |
 | `machine.memoryStops` | How often a process was stopped for memory, and the last few |
 | `machine.queue` | Slots and tokens taken; whether an exclusive job holds the machine; requests waiting |
-| `workers[].role` | `implementer`, `reviewer`, `deep-reviewer`, `manager`, or `plain` for an ordinary pi session |
+| `workers[].role` | `implementer`, `reviewer`, `deep-reviewer`, `manager`, or `plain` for an ordinary pi session; `unknown` for an invalid or unreadable role record, reported on stderr without role-dependent decisions or commands |
 | `workers[].state.value` | `planned`, `approved`, `implementing`, `ready for review`, `reviewed`, `merged`, `removable`, or `idle` for a role without these stages |
 | `workers[].running` | Whether its sandbox runs, and since when; `lastRun` is the start of the last one |
-| `workers[].memory`, `cpu`, `gpuMemory` | The agent's own sandbox. `cpu.share` is in processors (1.0 is one busy processor) |
+| `workers[].memory`, `cpu` | The agent's own sandbox. `cpu.share` is in processors (1.0 is one busy processor) |
 | `workers[].places` | Added, optional. Paths supplied by the tools: `copy`, `reports`, `records`, `task` and `scratch`. The reader does not compose a path. An ordinary session normally has only `records` and `scratch` |
 | `workers[].memoryStops` | Added, optional: `{ "count": 1 }`, how often this worker's agent or one of its jobs was stopped for memory since the last restart |
-| `workers[].jobs[]` | Its queued jobs: `state` is `running` or `waiting`; `command` is the agent's text. Added: `memory.peak`. A job has no memory limit of its own; it counts against `machine.memory` |
+| `workers[].jobs[]` | Its queued jobs: `state` is `running` or `waiting`; `command` is the agent's text. Optional `memory.used` and `memory.peak` are measured for running jobs. Optional `memory.limit` is the broker's reservation in bytes, enforced as the job's own `MemoryMax` when it runs; for a waiting job it is prospective, not memory currently held. Jobs also count against `machine.memory`. Old documents may omit the limit; an unknown limit is never inferred from usage |
 | `workers[].steps` | From the agent's own to-do list: how many done of how many, the item in work, when the list last changed. Added, optional: `items`, the whole list in order, each with its `state` (`done`, `in work`, `open`); at most 100 items. The current producer leaves this out for an ordinary session because its project's shared session folder cannot identify which session owns the list |
 | `workers[].intent` | Whether the user approved the intent, which approach, and whether the form changed afterwards |
 | `workers[].runs` | Added, optional: the last queued runs, newest first, at most 20; `source` is `recorded` for all, `command` is the agent's text. The current producer leaves this and `lastQueuedRun` out for an ordinary session because its project's shared record cannot identify which session owns a run |

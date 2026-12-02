@@ -58,8 +58,7 @@ struct Job {
   Words state;
   Words command;
   Number since;
-  Number memoryUsed;
-  Number memoryPeak;
+  Amount memory;
   Number cpuShare;
 };
 
@@ -164,7 +163,6 @@ struct Worker {
   Amount scratch;
   Number cpuShare;
   Number cpuSeconds;
-  Number gpuMemory;
   // How often the agent or one of its jobs was stopped for memory
   Number memoryStops;
   std::vector<Job> jobs;

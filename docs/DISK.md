@@ -22,7 +22,7 @@ Odin is installed **NixOS first** with the existing destructive whole-disk insta
 | `rpool/scratch/workers` | `~/scratch/workers` | None. Raw output of agent workers; the top folder belongs to root |
 | `rpool/workers` | `~/workers` | Hourly for 24 hours, daily for 7 days, also for every dataset created below it. Agent workers' copies of projects, reports and sessions; limited to `workersQuota`; the top folder belongs to root |
 
-The sizes are options of `hostSpec.disk` without defaults, because they depend on the disk. On `mimir` (2 TB, 1863 GiB; about 1770 GiB usable after the boot partition, swap and ZFS's own reserve of a thirty-second of the pool): 600 GiB reserved for `/home`, at most 250 GiB for the Nix store, 600 GiB for scratch and 200 GiB for `~/workers`. If every limit were reached while `/home` is at its reservation, about 120 GiB would be left.
+The sizes are options of `hostSpec.disk` without defaults, because they depend on the disk. On `mimir` (2 TB, 1863 GiB; about 1770 GiB usable after the boot partition, swap and ZFS's own reserve of a thirty-second of the pool): 450 GiB reserved for `/home`, at most 250 GiB for the Nix store, 600 GiB for scratch and 350 GiB for `~/workers`. If every limit were reached while `/home` is at its reservation, about 120 GiB would be left.
 
 On `odin`, for the approved 1 TB plan after the 2 GiB EFI partition, 200 GiB Windows gap and 32 GiB swap: 200 GiB is reserved for `/home`, `/nix` is limited to 150 GiB, scratch to 275 GiB, and the unused shared workers dataset to 1 GiB. The game-disk layout is deliberately not declared yet.
 

@@ -105,7 +105,6 @@ def newWorker(rng, project, branch, name, role, state, now):
         "lastRun": now - rng.randint(600, 90000),
         "memory": {"used": used, "limit": AGENT_MEMORY, "peak": max(used, rng.randint(300, 2000) * MIB)},
         "cpu": {"share": round(rng.uniform(0.0, 0.6), 1) if running else 0.0, "seconds": rng.randint(10, 5000)},
-        "gpuMemory": {"used": 0},
         "folder": {"used": rng.randint(20, 900) * MIB, "limit": FOLDER},
         "scratch": {"used": rng.randint(0, 20000) * MIB, "limit": SCRATCH},
         "jobs": [],

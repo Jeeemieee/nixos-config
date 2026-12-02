@@ -12,6 +12,8 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Annotated
+from unittest.mock import patch
 
 
 ENVIRONMENT = dict(os.environ, TERM="xterm-256color", NO_COLOR="1")
@@ -275,6 +277,88 @@ def test_plain_status(status_path, git_program):
         return plain_ok and relation_ok
 
 
+def testStatusContract(
+    statusPath: Annotated[pathlib.Path, "The status producer under test"],
+    gitProgram: Annotated[str, "The Git executable of the check"],
+    binary: Annotated[str, "The dashboard reader"],
+):
+    _passed_ = True
+    with tempfile.TemporaryDirectory() as _temporary_:
+        _root_ = pathlib.Path(_temporary_)
+        _home_, _runtime_ = _root_ / "home", _root_ / "runtime"
+        _home_.mkdir()
+        _runtime_.mkdir()
+        _approve_ = _root_ / "approve.py"
+        write_fake_approve(_approve_)
+        _environment_ = dict(os.environ, HOME=str(_home_), XDG_RUNTIME_DIR=str(_runtime_))
+        _module_ = load_status(statusPath, _environment_)
+        _config_ = status_config(_root_, _approve_, gitProgram)
+        with patch.dict(os.environ, _environment_):
+            _status_ = _module_.Status(_config_)
+
+        # The request reserves 128 MiB; the scope uses 32 MiB, peaked at 48 MiB and has that limit
+        _group_ = _root_ / "groups/workers-jobs.slice/job.scope"
+        _group_.mkdir(parents=True)
+        for _name_, _value_ in (("current", 32), ("peak", 48), ("max", 128)):
+            (_group_ / f"memory.{_name_}").write_text(str(_value_ * (1024 ** 2)), encoding="utf-8")
+        _status_.groups = str(_root_ / "groups")
+        _requests_ = [
+            {"mode": "run", "state": "waiting", "memory": 256 * (1024 ** 2)},
+            {"mode": "run", "state": "running", "memory": 128 * (1024 ** 2),
+             "unit": "job.scope", "slice": "workers-jobs.slice"},
+        ]
+        _jobs_ = json.loads(json.dumps(_status_._jobs(_requests_)))
+        _passed_ &= check(_jobs_[0].get("memory") == {"limit": _requests_[0]["memory"]}
+                         and _jobs_[1].get("memory") == {
+                             "used": 32 * (1024 ** 2), "peak": 48 * (1024 ** 2),
+                             "limit": int((_group_ / "memory.max").read_text())}
+                         and _jobs_[1].get("memory", {}).get("limit") == _requests_[1]["memory"],
+                         "P2 waiting and running JSON limits equal reservations and the scope limit", repr(_jobs_))
+        # An old broker may omit the optional value; malformed present values must be reported, not invented
+        _old_ = _status_._jobs([{"mode": "run", "state": "waiting"}])[0]
+        _passed_ &= check("limit" not in _old_.get("memory", {}), "P2 an absent reservation stays unknown")
+        for _value_ in (None, True, -1, 0, "128M", 1.5):
+            _status_.problems.clear()
+            _bad_ = _status_._jobs([{"mode": "run", "state": "waiting", "memory": _value_}])[0]
+            _passed_ &= check("limit" not in _bad_.get("memory", {})
+                             and any("memory" in _problem_ for _problem_ in _status_.problems),
+                             f"P2 malformed reservation {_value_!r} is explicitly reported", repr(_status_.problems))
+
+        # Exercise the public JSON command, including unreadable files and invalid UTF-8, without real user state
+        _role_ = _home_ / ".local/state/workers/project/roles/branch/bad"
+        _role_.parent.mkdir(parents=True)
+        _configPath_ = _root_ / "config.json"
+        _configPath_.write_text(json.dumps(_config_), encoding="utf-8")
+        for _content_ in (b"wizard\n", b"", None, b"\xff"):
+            if (_content_ is None):
+                _role_.mkdir()
+            else:
+                _role_.write_bytes(_content_)
+            _result_ = subprocess.run([sys.executable, str(statusPath), "--config", str(_configPath_), "--json"],
+                                      capture_output=True, text=True, env=_environment_, timeout=10)
+            _document_ = json.loads(_result_.stdout) if (_result_.returncode == 0) else {}
+            _workers_ = _document_.get("workers", [])
+            _worker_ = _workers_[0] if _workers_ else {}
+            _passed_ &= check(_result_.returncode == 0 and (_worker_.get("role") == "unknown")
+                             and (_worker_.get("state", {}).get("value") == "idle")
+                             and not ({"intent", "acceptance", "reviews", "commits", "nextStep", "command"} & _worker_.keys())
+                             and ("role" in _result_.stderr) and ("project/branch/bad" in _result_.stderr),
+                             f"P2 invalid role {_content_!r} is reported without implementer decisions",
+                             repr((_worker_, _result_.stderr)))
+            if _workers_:
+                _path_ = _root_ / "status.json"
+                _path_.write_text(_result_.stdout, encoding="utf-8")
+                _validated_ = subprocess.run([binary, "--validate", "--file", str(_path_)], capture_output=True, timeout=10)
+                _frame_ = run_frame(binary, _document_)
+                _passed_ &= check((_validated_.returncode == 0) and not _validated_.stdout and not _validated_.stderr
+                                 and ("unknown" in _frame_.stdout), "P2 invalid-role JSON remains dashboard-readable")
+            if (_content_ is None):
+                _role_.rmdir()
+            else:
+                _role_.unlink()
+    return _passed_
+
+
 def make_large_history(root, git_program):
     project = root / "project"
     project.mkdir()
@@ -388,6 +472,7 @@ def main():
         shutil.copyfile(arguments.sample_session, copied_sample)
         passed = test_dashboard(arguments.normal, arguments.commanded)
         passed &= test_plain_status(copied_status, arguments.git)
+        passed &= testStatusContract(copied_status, arguments.git, arguments.normal)
         passed &= test_first_status(copied_status, arguments.git)
     finally:
         status_copy_root.cleanup()

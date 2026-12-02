@@ -498,9 +498,6 @@ mkdir /var/tmp 2> /dev/null; echo "var-tmp=$?"
         out = machine.succeed(start("--branch b1 --name i1", command) + " 2>&1")
         print(f"tools, {label}:", out)
         assert out.split() == ["python-ok", "uv-ok", "c-ok", "make-ok", "git-ok", "var-tmp=1"], f"{label}: {out}"
-    # An experiment, printed and not judged: two processes of Open MPI, which keeps shared memory in /dev/shm or /tmp
-    status, out = machine.execute("timeout 60 " + start("--branch b1 --name i1", "mpirun -np 2 --oversubscribe echo mpi-ran") + " 2>&1")
-    print(f"EXPERIMENT mpirun: status {status}:", out.strip()[-600:])
 
 with subtest("B1: the approval acknowledgement has no writable runtime-directory path"):
     machine.succeed(start("--role manager", task("ack-probe", "implementer")))

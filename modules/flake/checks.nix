@@ -689,10 +689,10 @@
           && mimir.virtualisation.docker.rootless.daemon.settings.features.cdi;
         # The sizes the user chose for the 2 TB disk
         assert
-          mimir.hostSpec.disk.homeReservation == "600G"
+          mimir.hostSpec.disk.homeReservation == "450G"
           && mimir.hostSpec.disk.nixQuota == "250G"
           && mimir.hostSpec.disk.scratchQuota == "600G"
-          && mimir.hostSpec.disk.workersQuota == "200G";
+          && mimir.hostSpec.disk.workersQuota == "350G";
         assert builtins.all (path: mimir.fileSystems.${path}.fsType == "zfs") [
           "/"
           "/nix"

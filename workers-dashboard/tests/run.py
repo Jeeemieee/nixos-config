@@ -26,6 +26,7 @@ import sys
 import tempfile
 import termios
 import time
+from typing import Annotated
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 failed = []
@@ -322,6 +323,60 @@ def testT2(binary, label):
         row = rows.get((worker["project"], worker["branch"], worker["name"]), "")
         check(f"T2 {label}: a worker that was stopped for memory shows the count in its row and in its detail",
               f"✕{stops}" in row and f"stopped {stops}×" in detail.split("THE SYSTEM MEASURED")[-1], row)
+
+
+def testJobMemory(
+    binary: Annotated[str, "The normal or sanitised dashboard"],
+    scratch: Annotated[str, "The isolated fixture directory"],
+):
+    # Independent byte counts make a reservation distinguishable from usage and peak
+    with open(os.path.join(ROOT, "samples", "normal.json")) as _file_:
+        _sample_ = json.load(_file_)
+    check("P2 the sample has no worker GPU-memory field", all("gpuMemory" not in _worker_ for _worker_ in _sample_["workers"]))
+    _document_ = dict(_sample_, workers=[{
+        "project": "project", "branch": "branch", "name": "worker", "role": "implementer",
+        "state": {"value": "idle", "source": "derived"}, "running": {"value": True},
+        "jobs": [
+            {"mode": "run", "state": "waiting", "command": "wait", "memory": {"limit": 256 * (1024 ** 2)}},
+            {"mode": "run", "state": "running", "command": "run",
+             "memory": {"used": 32 * (1024 ** 2), "peak": 48 * (1024 ** 2), "limit": 128 * (1024 ** 2)}},
+        ],
+    }])
+    _path_ = os.path.join(scratch, "job-memory.json")
+    with open(_path_, "w") as _file_:
+        json.dump(_document_, _file_)
+    _status_, _, _raw_, _errors_ = validate(binary, _path_)
+    check("P2 job limits validate", (_status_ == 0) and not _raw_ and not _errors_, repr((_raw_, _errors_)))
+    for _width_ in (80, 160):
+        _status_, _frame_, _raw_, _errors_ = once(binary, _path_, width=_width_, height=80, detail=0)
+        _clean_ = cleanRun(f"P2 job memory at {_width_} columns", _status_, _raw_, _errors_)
+        check(f"P2 job detail at {_width_} columns labels used, peak and limit without losing any",
+              _clean_ and (re.search(r"mem now\s+peak\s+limit", _frame_) is not None)
+              and (re.search(r"running.*32\.0 MiB\s+48\.0 MiB\s+128 MiB", _frame_) is not None)
+              and (re.search(r"waiting.*–\s+–\s+256 MiB", _frame_) is not None)
+              and ("not memory held" in _frame_), _frame_)
+
+    # Old optional-field documents remain readable; the deleted GPU member is simply an unknown member
+    _document_["workers"][0]["gpuMemory"] = {"used": 777}
+    for _job_ in _document_["workers"][0]["jobs"]:
+        del _job_["memory"]["limit"]
+    with open(_path_, "w") as _file_:
+        json.dump(_document_, _file_)
+    _status_, _, _raw_, _errors_ = validate(binary, _path_)
+    check("P2 old job documents and obsolete worker fields still validate", (_status_ == 0) and not _raw_ and not _errors_)
+    _status_, _frame_, _raw_, _errors_ = once(binary, _path_, height=80, detail=0)
+    check("P2 obsolete worker GPU memory is not rendered and missing job limits stay unknown",
+          cleanRun("P2 old resource detail", _status_, _raw_, _errors_)
+          and ("gpu memory" not in _frame_) and (re.search(r"running.*32\.0 MiB\s+48\.0 MiB\s+–", _frame_) is not None), _frame_)
+
+    # Every malformed present limit gets the existing field-specific numeric diagnostic
+    for _value_ in (None, True, -1, "128M", [], {}):
+        _document_["workers"][0]["jobs"][0]["memory"]["limit"] = _value_
+        with open(_path_, "w") as _file_:
+            json.dump(_document_, _file_)
+        _status_, _text_, _raw_, _errors_ = validate(binary, _path_)
+        check(f"P2 malformed job limit {_value_!r} is diagnosed",
+              (_status_ == 1) and not _errors_ and ("workers[0].jobs[0].memory.limit" in _text_), _text_)
 
 
 def testT3(binary, label):
@@ -1082,6 +1137,8 @@ def main():
         if "T2" in only:
             testT2(arguments.normal, "normal build")
             testT2(arguments.sanitized, "sanitized build")
+            testJobMemory(arguments.normal, scratch)
+            testJobMemory(arguments.sanitized, scratch)
         if "T3" in only:
             testT3(arguments.normal, "normal build")
             testT3(arguments.sanitized, "sanitized build")

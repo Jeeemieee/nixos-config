@@ -288,7 +288,6 @@ Worker readWorker(const Reader& reader) {
   const Reader cpu = reader.object("cpu");
   worker.cpuShare = cpu.number("share");
   worker.cpuSeconds = cpu.number("seconds");
-  worker.gpuMemory = reader.object("gpuMemory").number("used");
   worker.memoryStops = reader.object("memoryStops").number("count");
 
   for (const Reader& entry : reader.list("jobs", mostEntries)) {
@@ -297,9 +296,7 @@ Worker readWorker(const Reader& reader) {
     job.state = entry.words("state", nameLimit);
     job.command = entry.words("command");
     job.since = entry.number("since");
-    const Reader memory = entry.object("memory");
-    job.memoryUsed = memory.number("used");
-    job.memoryPeak = memory.number("peak");
+    job.memory = readAmount(entry, "memory");
     job.cpuShare = entry.object("cpu").number("share");
     worker.jobs.push_back(std::move(job));
   }

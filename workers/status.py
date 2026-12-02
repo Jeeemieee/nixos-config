@@ -398,14 +398,21 @@ class Status:
             _job_ = known(mode=cut(_request_.get("mode", ""), 32), since=_request_.get("since") if isinstance(_request_.get("since"), int) else None)
             _job_["state"] = "running" if (_request_.get("state") == "running") else "waiting"
             _job_["command"] = cut(_request_.get("command") or "(the approved tests)")
+            # The broker's reservation becomes MemoryMax when the job starts; it is not waiting usage
+            _memory_ = {}
+            if ("memory" in _request_):
+                if ((type(_request_["memory"]) is int) and (_request_["memory"] > 0)):
+                    _memory_["limit"] = _request_["memory"]
+                else:
+                    self.problems.append("a queued job has an invalid memory reservation; its limit is left unknown")
             if (_job_["state"] == "running") and isinstance(_request_.get("unit"), str) and isinstance(_request_.get("slice"), str):
                 _group_ = os.path.join(self.groups, os.path.basename(_request_["slice"]), os.path.basename(_request_["unit"]))
-                _memory_ = known(used=number(os.path.join(_group_, "memory.current")), peak=number(os.path.join(_group_, "memory.peak")))
-                if _memory_:
-                    _job_["memory"] = _memory_
+                _memory_.update(known(used=number(os.path.join(_group_, "memory.current")), peak=number(os.path.join(_group_, "memory.peak"))))
                 _share_, _ = self._share(_group_, os.path.basename(_request_["unit"]))
                 if _share_ is not None:
                     _job_["cpu"] = {"share": _share_}
+            if _memory_:
+                _job_["memory"] = _memory_
             _jobs_.append(_job_)
         return _jobs_
 
@@ -734,8 +741,16 @@ class Status:
         _folder_ = os.path.join(self.folders, project, branch, name)
         _unit_ = f"worker:{project}:{branch}:{name}"
         _group_ = os.path.join(self.groups, "workers-agents.slice", f"{_unit_}.scope")
-        _role_ = self._word(os.path.join(self.state, project, "roles", branch, name))
-        _role_ = _role_ if (_role_ in ("implementer", "reviewer", "deep-reviewer", "manager")) else "implementer"
+        _rolePath_ = os.path.join(self.state, project, "roles", branch, name)
+        try:
+            _role_ = self._word(_rolePath_)
+        except UnicodeError:
+            _role_ = None
+        # Corrupt identity is visible, but cannot supply approval, removal or next-step decisions
+        if (_role_ not in ("implementer", "reviewer", "deep-reviewer", "manager")):
+            self.problems.append(f"the role of {_full_} is unknown or unreadable; inspect {_rolePath_} before using worker commands")
+            self.rows.append((project, branch, name, "?", "no", "its role is unknown or unreadable"))
+            return {"project": project, "branch": branch, "name": name, "role": "unknown", "running": {"value": os.path.isdir(_group_)}, "state": {"value": "idle", "source": "derived"}}
         _worker_ = {"project": project, "branch": branch, "name": name, "role": _role_}
         try:
             self.startSpec.load(self.state, _full_)

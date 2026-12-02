@@ -1087,33 +1087,36 @@ Lines systemBlock(const Canvas& canvas, const Worker& worker) {
   lines.push_back(resource("scratch", worker.scratch, false));
   lines.push_back(labelled("processors")
                       .add(joined({worker.cpuShare ? (share(worker.cpuShare) + " now") : "–",
-                                   worker.cpuSeconds ? (count(worker.cpuSeconds) + " s used") : ""}))
-                      .add(worker.gpuMemory ? ("        gpu memory  " + formatSizeLong(*worker.gpuMemory)) : ""));
+                                   worker.cpuSeconds ? (count(worker.cpuSeconds) + " s used") : ""})));
 
-  // Step 2. Its queued jobs, which count against the workers' memory and have no limit of their own
+  // Step 2. Each queued job's reservation becomes its own memory limit when it starts
   lines.emplace_back();
   if (worker.jobs.empty()) {
     lines.push_back(labelled("jobs").add("none", ftxui::dim));
     return lines;
   }
+  lines.push_back(LineBuilder().add("Waiting jobs: limit is the reservation, not memory held", ftxui::dim));
   lines.push_back(labelled("jobs")
                       .cell("mode", 7, false, ftxui::dim)
                       .cell("state", 9, false, ftxui::dim)
                       .cell("for", 5, true, ftxui::dim)
-                      .cell("memory", figure + 1, true, ftxui::dim)
+                      .cell("mem now", figure + 1, true, ftxui::dim)
                       .cell("peak", figure, true, ftxui::dim)
-                      .cell("cpu", 6, true, ftxui::dim)
-                      .add("   command (the agent's)", ftxui::dim));
+                      .cell("limit", figure, true, ftxui::dim)
+                      .cell("cpu", 6, true, ftxui::dim));
   for (const Job& job : worker.jobs) {
     LineBuilder line = labelled("");
     line.cell(job.mode.value_or("–"), 7)
         .cell(job.state.value_or("–"), 9)
         .cell(age(canvas, job.since, false), 5, true)
-        .cell(sizeLong(job.memoryUsed), figure + 1, true)
-        .cell(sizeLong(job.memoryPeak), figure, true)
-        .cell(share(job.cpuShare), 6, true)
-        .add("   ");
-    lines.push_back(addOwnWords(line, canvas, job.command.value_or("–"), Source::Claimed));
+        .cell(job.memory.used ? sizeLong(job.memory.used) : "–", figure + 1, true)
+        .cell(job.memory.peak ? sizeLong(job.memory.peak) : "–", figure, true)
+        .cell(job.memory.limit ? sizeLong(job.memory.limit) : "–", figure, true)
+        .cell(share(job.cpuShare), 6, true);
+    lines.push_back(line);
+    // The command keeps its room even when the memory figures fill the narrow detail
+    LineBuilder command = labelled("command");
+    lines.push_back(addOwnWords(command, canvas, job.command.value_or("–"), Source::Claimed));
   }
   return lines;
 }

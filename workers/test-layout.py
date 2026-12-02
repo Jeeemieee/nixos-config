@@ -656,6 +656,59 @@ with subtest("V17: removing a worker keeps its folder for a time, and only the s
     machine.fail(f"zfs list rpool/scratch/workers/{session}/plain/session")
     assert session not in machine.succeed(asUser("workers list"))
 
+with subtest("Removal archives are unique and a failed removal preserves earlier archives"):
+    archiveRoot = f"{folders}/alpha/archive"
+    archivePattern = f"{archiveRoot}/b1-rma-*"
+    area = "rpool/scratch/workers/alpha/b1/rma"
+    machine.succeed(worker("b1", "rma", "queue run -- true && echo first-report > ../reports/final"), asUser(f"echo first-task > {folders}/alpha/instructions/b1/rma.md"))
+    machine.succeed(f"zfs snapshot {area}@held && zfs hold keep {area}@held")
+    # Cover every possible seconds-only name during the test, without changing the clock; an expired window fails explicitly
+    window = 60 * pace
+    start = int(machine.succeed(asUser(
+        f"start=$(date +%s); for ((second=start; second<=start+{window}; second++)); do "
+        f"archive={archiveRoot}/b1-rma-$(date -d @$second +%Y%m%d-%H%M%S); "
+        'mkdir "$archive" && echo earlier-archive > "$archive/sentinel" || exit 1; done; echo "$start"'
+    )))
+    oldArchives = set(machine.succeed(f"ls -d {archivePattern}").split())
+    assert (len(oldArchives) == (window + 1)), oldArchives
+    before = state("rma")
+    assert (before == ["noauto", "yes", "-", "yes", "1", str(window + 1), "stopped"]), before
+    out = machine.fail(asUser("workers remove alpha/b1/rma") + " 2>&1")
+    assert (int(machine.succeed("date +%s")) <= (start + window)), "archive collision window expired"
+    assert ("was not removed and is as it was" in out), out
+    # The old code deletes one sentinel directory here; the new archive must instead be the only rollback victim
+    assert (set(machine.succeed(f"ls -d {archivePattern}").split()) == oldArchives), "rollback deleted an earlier archive or left a new one"
+    machine.succeed(f"for archive in {archivePattern}; do grep -qx earlier-archive \"$archive/sentinel\" || exit 1; done")
+    assert (state("rma") == before), (before, state("rma"))
+    machine.succeed(f"zfs release keep {area}@held && zfs destroy {area}@held")
+    # Refusing archive creation must not reach retirement or change any existing archive
+    mode = machine.succeed(f"stat -c %a {archiveRoot}").strip()
+    machine.succeed(f"chmod a-w {archiveRoot}")
+    try:
+        out = machine.fail(asUser("workers remove alpha/b1/rma") + " 2>&1")
+    finally:
+        machine.succeed(f"chmod {mode} {archiveRoot}")
+    assert ("could not create an archive" in out), out
+    assert (state("rma") == before), (before, state("rma"))
+    # Each successful removal adds exactly one archive, even though every legacy timestamp name already exists
+    newArchives = set()
+    for report, task in [("first-report", "first-task"), ("second-report", "second-task")]:
+        out = machine.succeed(asUser("workers remove alpha/b1/rma"))
+        assert (int(machine.succeed("date +%s")) <= (start + window)), "archive collision window expired"
+        current = set(machine.succeed(f"ls -d {archivePattern}").split())
+        added = current - oldArchives - newArchives
+        assert ((len(added) == 1) and (current == (oldArchives | newArchives | added))), (out, current)
+        archive = added.pop()
+        newArchives.add(archive)
+        machine.succeed(f"grep -qx {report} {archive}/reports/final && grep -qx {task} {archive}/task.md && test -s {archive}/records/runs.jsonl")
+        if (report == "first-report"):
+            firstArchive = archive
+            machine.succeed(asUser("workers restore alpha/b1/rma"), worker("b1", "rma", "echo second-report > ../reports/final"), asUser(f"echo second-task > {folders}/alpha/instructions/b1/rma.md"))
+    assert (len(newArchives) == 2), newArchives
+    machine.succeed(f"grep -qx first-report {firstArchive}/reports/final && grep -qx first-task {firstArchive}/task.md")
+    for archive in sorted(oldArchives):
+        machine.succeed(f"grep -qx earlier-archive {archive}/sentinel")
+
 with subtest("W16: workers remove --merged removes merged implementers and their finished reviewers, and ignores the user's old folder"):
     held = lambda name: bundle(f"b1/{name}") + f" && git checkout -q b1 && git merge -q --no-edit refs/workers/b1/{name}"
     machine.succeed(asUser("git -C ~/alpha branch old"), f"mkdir {folders}/alpha/old && echo kept-by-the-user > {folders}/alpha/old/marker")
