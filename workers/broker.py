@@ -408,6 +408,7 @@ class Broker:
         _repoParts_ = [_branch_, _name_, "repo"]
         _repo_ = os.path.join(self.workersRoot, *_repoParts_)
         _unit_ = f"worker-bundle-{os.getpid()}-{threading.get_native_id()}-{time.monotonic_ns()}"
+        _memory_ = self.config["bundleMemory"]
         # Keep failed scopes until their OOM result is read; successful scopes are collected automatically
         _sandbox_ = [
             self.config["systemdRun"],
@@ -418,7 +419,7 @@ class Broker:
             f"--unit={_unit_}",
             "--slice=workers-jobs.slice",
             "-p",
-            "MemoryMax=128M",
+            f"MemoryMax={_memory_}",
             "-p",
             "MemorySwapMax=0",
             "-p",
@@ -443,6 +444,10 @@ class Broker:
             self.workersRoot,
             "/".join(_repoParts_),
             _repo_,
+            "--ro-bind-checked",
+            self.workersRoot,
+            ".history/repo.git",
+            os.path.join(self.workersRoot, ".history/repo.git"),
             "--chdir",
             _repo_,
             "--clearenv",
@@ -524,7 +529,7 @@ class Broker:
                 check=False,
             )
             if (_result_.returncode == 0) and (_result_.stdout.strip() == "oom-kill"):
-                _reason_ = "the bundle was stopped at its memory limit of 128 MiB"
+                _reason_ = f"the bundle was stopped at its memory limit of {mebibytes(_memory_)}"
             else:
                 _reason_ = f"git could not create the bundle safely (exit status {_status_})"
             if _errorText_:
@@ -704,6 +709,10 @@ class Broker:
                 self.workersRoot,
                 "/".join(_repoParts_),
                 _repo_,
+                "--ro-bind-checked",
+                self.workersRoot,
+                ".history/repo.git",
+                os.path.join(self.workersRoot, ".history/repo.git"),
                 "--chdir",
                 _repo_,
                 "--clearenv",

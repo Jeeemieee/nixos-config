@@ -56,6 +56,7 @@ in
           FOLDER_QUOTA=${lib.escapeShellArg cfg.folderQuota}
           AREA_QUOTA=${lib.escapeShellArg cfg.areaQuota}
           INSTRUCTIONS_QUOTA=${lib.escapeShellArg cfg.instructionsQuota}
+          HISTORY_QUOTA=${lib.escapeShellArg cfg.historyQuota}
           HOLD_DAYS=${toString cfg.holdDays}
         ''
         + builtins.readFile ../../workers/worker-datasets.sh;
@@ -317,6 +318,7 @@ in
           maxReadBytes = maxTextBytes;
           # A bundle is streamed through the broker, never retained there as a whole
           maxBundleBytes = cfg.bundleMiB * 1024 * 1024;
+          bundleMemory = bytes cfg.bundleMemory;
           # A request arrives at once or not at all, so the whole of it has this long; connections without one are few
           requestSeconds = 10;
           maxConnections = 16;
@@ -365,6 +367,53 @@ in
         # The launcher's lock on this worker's name is given up after the running scope exists
         exec "$@" 9>&-
       '';
+
+      # Only the launcher writes this lender, from the trusted project, never from a worker's copy
+      updateHistory = pkgs.writeShellApplication {
+        name = "update-worker-history";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.git
+          pkgs.util-linux
+        ];
+        text = ''
+          project=$1
+          history=$2
+          fail() { echo "shared history: $1" >&2; exit 2; }
+          [ "$(realpath -e -- "$history")" = "$history" ] || fail "$history is missing or reached through a link"
+          # The lock and temporary directory are outside every agent's writable view
+          exec 7> "$history/update.lock"
+          flock -x 7
+          mirror=$history/repo.git
+          temporary=$history/.initialising
+          trap 'rm -rf -- "$temporary"' EXIT
+          if [ ! -e "$mirror" ] && [ ! -L "$mirror" ]; then
+            [ ! -e "$history/published" ] || fail "$mirror is missing; restore the published lender, do not recreate it from newer project history"
+            rm -rf -- "$temporary"
+            git init --quiet --bare "$temporary" || fail "could not initialise $temporary"
+            target=$temporary
+          else
+            [ ! -L "$mirror" ] && [ -d "$mirror" ] || fail "$mirror is not a regular directory"
+            target=$mirror
+          fi
+          # The lender must not itself depend on another repository's maintenance policy
+          [ ! -e "$target/objects/info/alternates" ] && [ ! -L "$target/objects/info/alternates" ] \
+            || fail "$target has alternates; shared history must be self-contained"
+          git --git-dir="$target" config gc.auto 0
+          git --git-dir="$target" config maintenance.auto false
+          git --git-dir="$target" config gc.pruneExpire never
+          # Only published branches and tags belong in the lender; ref updates never remove old objects
+          git --git-dir="$target" -c fetch.prune=false -c fetch.pruneTags=false fetch --quiet \
+            --no-auto-maintenance --no-prune --no-prune-tags --no-write-fetch-head \
+            "file://$project" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*' \
+            || fail "could not refresh $mirror from $project; check space and source history"
+          git --git-dir="$target" fsck --connectivity-only --no-dangling \
+            || fail "$mirror has incomplete history; repair it without discarding objects borrowed by workers"
+          if [ "$target" = "$temporary" ]; then mv -T -- "$temporary" "$mirror"; fi
+          # Record publication before any caller can lend objects, so a missing lender is never silently recreated
+          touch "$history/published" || fail "could not record publication of $mirror"
+        '';
+      };
 
       # Makes a worker's own copy of the project, inside its sandbox
       prepareCopy = pkgs.writeShellApplication {
@@ -461,6 +510,11 @@ in
           type = lib.types.str;
           default = "10G";
           description = "Upper limit of one worker's folder: its copy of the project, its reports and its pi sessions (ZFS only).";
+        };
+        historyQuota = lib.mkOption {
+          type = lib.types.str;
+          default = "10G";
+          description = "Upper limit of a project's append-only shared history dataset (ZFS only); no agent writes it.";
         };
         areaQuota = lib.mkOption {
           type = lib.types.str;
@@ -636,6 +690,11 @@ in
           default = 10;
           description = "An untracked file larger than this is left out by `workers found`, and named, unless it is asked to record large files too.";
         };
+        bundleMemory = lib.mkOption {
+          type = lib.types.strMatching "[0-9]*[1-9][0-9]*[KMGT]?";
+          default = "1G";
+          description = "Memory limit of one bundle scope, without swap: positive whole bytes, optionally suffixed K, M, G or T. The default gives twice the measured roughly 480 MiB needed to read large packed delta chains.";
+        };
         bundleMiB = lib.mkOption {
           type = lib.types.ints.positive;
           default = 1024;
@@ -668,6 +727,7 @@ in
           startSpec = lib.concatStringsSep " " startSpecCommand;
           supervise = "${python} ${checked ../../workers/supervise.py}";
           prepare = "${prepareCopy}/bin/prepare-copy";
+          updateHistory = "${updateHistory}/bin/update-worker-history";
           readChecked = "${python} ${checked ../../workers/read-checked.py}";
           # Says whether an implementer's copy is writable at this start: open, no approval, or no baseline
           lockState = "${lib.concatStringsSep " " approveCommand} --state";
@@ -1299,6 +1359,125 @@ in
         + builtins.readFile ../../workers/test-git.py;
       };
 
+      # Shared objects and interrupted first preparation, using the real launcher with a gated Git child
+      checks.workers-history = pkgs.testers.runNixOSTest {
+        name = "workers-history";
+        skipTypeCheck = true;
+        nodes.machine =
+          { config, pkgs, ... }:
+          let
+            gatedGit = pkgs.writeShellScriptBin "git" ''
+              set -e
+              ${pkgs.git}/bin/git "$@"
+              if [ "$1" = clone ] && [ -n "''${HISTORY_TEST_GATE:-}" ]; then
+                touch "$HISTORY_TEST_GATE/ready"
+                while [ ! -e "$HISTORY_TEST_GATE/go" ]; do sleep 0.05; done
+              fi
+            '';
+            gatedPrepare = pkgs.writeShellScript "history-prepare" ''
+              set -euo pipefail
+              if [ "$4" = interrupted ] || [ "$4" = interrupted-review ]; then
+                export HISTORY_TEST_GATE=$WORKER_SCRATCH
+                export PATH=${gatedGit}/bin:$PATH
+              fi
+              # Probe the actual restart preparation view, not the narrower agent view that follows it
+              if [ "$4" = restart-probe ] && [ -e repo/.git ]; then
+                failed=0
+                if touch restart-entry; then
+                  echo "restart preparation created an entry in the worker root" >&2
+                  rm restart-entry
+                  failed=1
+                fi
+                if mv repo renamed-repo; then
+                  echo "restart preparation renamed repo in the worker root" >&2
+                  mv renamed-repo repo
+                  failed=1
+                fi
+                touch repo/restart-write
+                [ "$failed" = 0 ] || exit 1
+                touch "$WORKER_SCRATCH/restart-probed"
+              fi
+              INTENT_TEMPLATE=${../../workers/intent-template.md}
+              ${builtins.readFile ../../workers/prepare-copy.sh}
+            '';
+          in
+          {
+            imports = [ topLevel.flake.modules.nixos.workers ];
+            virtualisation.memorySize = 2048;
+            virtualisation.diskSize = 12288;
+            users.users.${user} = {
+              isNormalUser = true;
+              uid = 1000;
+              linger = true;
+            };
+            hostSpec.workers = {
+              inherit user;
+              roleFiles = standInRoles;
+              totalMemory = "1G";
+              agentsMemory = "768M";
+              inherit (neutralMemory 1024 6) jobsMemory memoryUnit jobMemory;
+              agentMemory = "512M";
+            };
+            environment.systemPackages = [
+              (topLevel.flake.lib.mkSandbox pkgs {
+                name = "worker-shell";
+                command = "${pkgs.bash}/bin/bash";
+                workers = config.hostSpec.workers.sandbox // {
+                  prepare = gatedPrepare;
+                };
+              })
+              pkgs.git
+            ];
+          };
+        globalTimeout = emulatedTimeout;
+        nodes.zfs =
+          { config, pkgs, ... }:
+          {
+            imports = [ topLevel.flake.modules.nixos.workers ];
+            virtualisation = {
+              memorySize = 1024;
+              emptyDiskImages = [ 2048 ];
+              fileSystems = {
+                "/home/${user}/workers" = {
+                  device = "rpool/workers";
+                  fsType = "zfs";
+                  options = [ "nofail" ];
+                };
+                "/home/${user}/scratch/workers" = {
+                  device = "rpool/scratch";
+                  fsType = "zfs";
+                  options = [ "nofail" ];
+                };
+              };
+            };
+            networking.hostId = "8425e349";
+            boot.supportedFilesystems = [ "zfs" ];
+            boot.zfs.forceImportRoot = false;
+            boot.zfs.devNodes = "/dev/disk/by-path";
+            users.users.${user} = {
+              isNormalUser = true;
+              uid = 1000;
+              linger = true;
+            };
+            hostSpec.workers = {
+              inherit user;
+              roleFiles = standInRoles;
+              totalMemory = "768M";
+              agentsMemory = "512M";
+              inherit (neutralMemory 768 6) jobsMemory memoryUnit jobMemory;
+              agentMemory = "256M";
+            };
+            environment.systemPackages = [
+              (standIn config)
+              pkgs.git
+            ];
+          };
+        testScript = ''
+          user = "${user}"
+        ''
+        + builtins.readFile ../../workers/test-history.py;
+      };
+
       # Remembered worker starts in a focused virtual machine, on plain folders
       checks.workers-starts = pkgs.testers.runNixOSTest {
         name = "workers-starts";
@@ -1402,7 +1581,6 @@ in
               agentsMemory = "768M";
               inherit (neutralMemory 768 2) jobsMemory memoryUnit jobMemory;
               agentMemory = "512M";
-              bundleMiB = 64;
             };
             environment.systemPackages = [
               (standIn config)
@@ -1411,13 +1589,32 @@ in
             ];
           };
         globalTimeout = emulatedTimeout;
-        testScript = ''
-          bundleLargeTest = "${bundleLargeTestProgram}"
-          bundleLargeScope = {}
-          exec(compile(open(bundleLargeTest).read(), bundleLargeTest, "exec"), bundleLargeScope)
-          bundleLargeScope["runBundleLargeTest"](machine, "${user}")
-          print(machine.succeed("sudo -u ${user} env XDG_RUNTIME_DIR=/run/user/1000 ${pkgs.python3}/bin/python3 ${bundleLargeTestProgram} ${../../workers/broker.py} ${../../workers/open-checked.py}"))
-        '';
+        testScript =
+          let
+            memoryOption = topLevel.flake.nixosConfigurations.mimir.options.hostSpec.workers.bundleMemory;
+          in
+          assert memoryOption.default == "1G";
+          assert lib.all memoryOption.type.check [
+            "1"
+            "128M"
+            "1G"
+          ];
+          assert lib.all (value: !memoryOption.type.check value) [
+            ""
+            "0"
+            "0M"
+            "-1G"
+            "1.5G"
+            "unlimited"
+            1024
+          ];
+          ''
+            bundleLargeTest = "${bundleLargeTestProgram}"
+            bundleLargeScope = {}
+            exec(compile(open(bundleLargeTest).read(), bundleLargeTest, "exec"), bundleLargeScope)
+            bundleLargeScope["runBundleLargeTest"](machine, "${user}", "${pkgs.python3}/bin/python3 -I ${../../workers/worker-bundle.py}")
+            print(machine.succeed("sudo -u ${user} env XDG_RUNTIME_DIR=/run/user/1000 ${pkgs.python3}/bin/python3 ${bundleLargeTestProgram} ${../../workers/broker.py} ${../../workers/open-checked.py} ${../../workers/worker-bundle.py} /home/${user}/bundle-project"))
+          '';
       };
 
       # Installed remembered starts, manager reads and bundles together, on plain folders

@@ -56,12 +56,19 @@ unmerged() { "${status[@]}" --unmerged "$1/$2/$3" || echo "?"; }
 
 # Whether a copy has uncommitted changes: yes, no, or ? when git cannot say. Asked inside a sandbox that holds the copy read-only
 uncommitted() {
-  local copy=$1 changes
+  local copy=$1 changes mirror
+  local history=()
+  mirror=$(dirname "$(dirname "$(dirname "$copy")")")/.history/repo.git
+  # Standalone legacy copies need no lender; borrowing copies resolve only the tools' canonical project path
+  if [ -e "$mirror" ] || [ -L "$mirror" ]; then
+    [ "$(realpath -e -- "$mirror")" = "$mirror" ] || { echo "?"; return; }
+    history=(--ro-bind "$mirror" "$mirror")
+  fi
   # A program planted in the copy's settings runs in there too: within the workers' memory, and for a limited time
   if changes=$(systemd-run --user --scope --quiet --collect --expand-environment=no --slice=workers-jobs.slice \
     --description="Question about uncommitted changes in $copy" -p MemoryMax="$QUESTION_MEMORY" -p MemorySwapMax=0 -p RuntimeMaxSec="$QUESTION_SECONDS" -p TimeoutStopSec=5 \
     -- bwrap --unshare-all --die-with-parent --ro-bind /nix/store /nix/store --proc /proc --dev /dev --tmpfs /tmp \
-    --ro-bind "$copy" "$copy" --chdir "$copy" --clearenv -- "$(command -v git)" status --porcelain 2> /dev/null); then
+    --ro-bind "$copy" "$copy" "${history[@]}" --chdir "$copy" --clearenv -- "$(command -v git)" status --porcelain 2> /dev/null); then
     if [ -n "$changes" ]; then echo yes; else echo no; fi
   else
     echo "?"

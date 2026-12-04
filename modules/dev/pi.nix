@@ -110,6 +110,7 @@ let
       #   start: the program that starts the sandbox's broker and then the sandbox
       #   supervise: the program that keeps pi's terminal and re-enters this launcher after approval
       #   prepare: the program that makes a worker's copy of the project, inside its sandbox
+      #   updateHistory: refreshes the trusted append-only lender outside every agent sandbox
       #   readChecked: the program that copies a file an agent may have written, opened once and without following links
       #   lockState: the program that says whether an implementer's copy is writable: open, no approval, or no baseline
       #   roleFiles: per role, the file with that role's instructions
@@ -614,8 +615,9 @@ let
               if [ "''${#helper[@]}" -gt 0 ]; then
                 "''${helper[@]}" ensure "$projectName" "$branch" "$workerName" || deny "could not prepare $folder and $area"
               else
-                mkdir -p "$folder" "$area" "$folders/instructions" "$folders/archive"
+                mkdir -p "$folder" "$area" "$folders/instructions" "$folders/archive" "$folders/.history"
               fi
+              ${workers.updateHistory} "$project" "$folders/.history" || deny "the shared history of $project could not be prepared"
               mkdir -p "$folder/records" "$folder/reports" "$folder/sessions" "$(dirname "$roleFile")" "$state/$projectName/starts/$branch"
               echo "$role" > "$roleFile"
               # When this worker was last started, for `workers status`
@@ -625,7 +627,8 @@ let
               recordsLimit=0
               fixedEnvironment=(WORKER_PROJECT "$projectName" WORKER_BRANCH "$branch" WORKER_NAME "$workerName" WORKER_ROLE "$role" WORKER_SCRATCH "$area")
               identity="{\"project\": \"$projectName\", \"branch\": \"$branch\", \"name\": \"$workerName\", \"role\": \"$role\"}"
-              workerBinds=(--bind "$folder/reports" "$folder/reports" --ro-bind "$folder/records" "$folder/records")
+              workerBinds=(--bind "$folder/reports" "$folder/reports" --ro-bind "$folder/records" "$folder/records"
+                --ro-bind-checked "$folders" .history/repo.git "$folders/.history/repo.git")
               declare -A viewedWorkers=()
 
               # Remember every other worker whose places this session mounts, so removal can refuse before detaching anything
@@ -679,7 +682,6 @@ let
               # of the reviewed work it runs through the queue, and a job cannot write the reviewer's reports
               reviewerCopy() {
                 repo=$folder/repo
-                mkdir -p "$repo"
                 prepareOnly=("''${copies[@]}" --remount-ro "$folder/reports")
                 jobOnly=(--remount-ro "$folder/reports")
               }
@@ -698,8 +700,7 @@ let
                 implementer)
                   # Its own copy, on a branch of its own
                   repo=$folder/repo
-                  mkdir -p "$repo"
-                  projectBinds=(--bind "$repo" "$repo" "''${history[@]}" "''${copies[@]}")
+                  projectBinds=("''${history[@]}" "''${copies[@]}")
                   # The reports of the reviewers that were started against it, read-only: the reviews' way back. Which reviewers
                   # these are is this launcher's own record of their starts, so a round of corrections is a new start of the implementer
                   for noted in "$state/$projectName/reviews/$branch/$workerName"/*; do
@@ -715,8 +716,7 @@ let
                   # Its own copy with every branch, where it merges and prepares what the user takes, and the task files
                   # Other workers are read only through the broker reader, and committed work arrives only through a broker bundle
                   repo=$folder/repo
-                  mkdir -p "$repo"
-                  projectBinds=(--bind "$repo" "$repo" "''${history[@]}" "''${copies[@]}")
+                  projectBinds=("''${history[@]}" "''${copies[@]}")
                   workerBinds+=(--bind "$folders/instructions" "$folders/instructions")
                   workdir=$repo
                   ;;
@@ -726,7 +726,7 @@ let
                   [ -d "$folders/$branch/$reviewed/repo" ] || deny "the implementer $branch/$reviewed has no copy of the project yet"
                   reviewerCopy
                   reviews "$folders/$branch/$reviewed"
-                  projectBinds=(--bind "$repo" "$repo" "''${history[@]}")
+                  projectBinds=("''${history[@]}")
                   readOnly "$folders/$branch/$reviewed"
                   rememberView "$areas/$branch/$reviewed"
                   workerBinds+=(--ro-bind "$areas/$branch/$reviewed" "$areas/$branch/$reviewed")
@@ -736,7 +736,7 @@ let
                   # The project, where it starts and whose rules are the user's; what the managers and the implementers of its branch
                   # committed, in the clean copy; their records, reports and scratch areas as data: never another reviewer
                   reviewerCopy
-                  projectBinds=(--ro-bind "$project" "$project" --bind "$repo" "$repo")
+                  projectBinds=(--ro-bind "$project" "$project")
                   for copy in "''${managerCopies[@]}"; do readOnly "$(dirname "$copy")"; done
                   for other in "$folders/$branch"/*/; do
                     other=''${other%/}
@@ -955,13 +955,22 @@ let
           pkgs.lib.optionalString (workers != null) ''
             if [ -n "$repo" ]; then
               # The worker's copy is made inside its own view, before the agent: git never runs outside a sandbox in a folder an agent writes
-              # It runs within the agents' limits, like the agent after it, and may swap as it may: cloning a large history needs
-              # about 2 GB at its peak, for example pyFiDiM's 600 MB on 2026-11-26
+              # Only a first preparation needs the writable parent for atomic publication; an existing copy gets repo alone
+              if [ ! -e "$repo/.git" ]; then
+                prepareMounts=(--bind-checked "$folders" "$branch/$workerName" "$folder")
+              else
+                prepareMounts=(--tmpfs "$folder" --bind-checked "$folders" "$branch/$workerName/repo" "$repo")
+                # Make the empty parent read-only after its narrow child mounts have been placed
+                prepareOnly+=(--remount-ro "$folder")
+              fi
+              # Reapply the narrow mounts over the worker root so that records stay read-only during first preparation too
               systemd-run --user --scope --quiet --collect --expand-environment=no --unit="prepare-$unit" --slice=workers-agents.slice \
                 --description="Preparation of $unit" -p MemoryMax=${workers.agentMemory} -p MemorySwapMax=${workers.agentsSwap} \
-                -- ${openChecked} bwrap "''${view[@]}" "''${prepareOnly[@]}" --chdir "$folder" \
+                -- ${openChecked} bwrap "''${view[@]}" "''${prepareMounts[@]}" \
+                "''${workerBinds[@]}" "''${prepareOnly[@]}" --chdir "$folder" \
                 -- ${workers.prepare} "$role" "$project" "$branch" "$workerName" "''${reviewedCopies[@]}" "''${managerCopies[@]}" 9>&- \
                 || deny "the worker's copy of $project could not be made in $repo"
+              view+=(--bind-checked "$folders" "$branch/$workerName/repo" "$repo")
               # A reviewer whose clean copy was made: which implementer it reviews, at which commit and when, outside every sandbox
               for ((index = 0; index < ''${#reviewedCommits[@]}; index += 2)); do
                 mkdir -p "$state/$projectName/reviews/$branch/''${reviewedCommits[index]}"

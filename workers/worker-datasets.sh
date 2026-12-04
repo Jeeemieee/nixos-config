@@ -188,6 +188,12 @@ case "$action" in
       zfs snapshot "$area@created"
     fi
     createOwned "$WORKERS_DATASET" "$WORKERS_PATH" "$project/instructions" "$INSTRUCTIONS_QUOTA"
+    # The lender has its own quota and no worker identity; never mount over an unmanaged path
+    history=$WORKERS_PATH/$project/.history
+    if ! exists "$WORKERS_DATASET/$project/.history"; then
+      [ ! -e "$history" ] && [ ! -L "$history" ] || die "refusing: $history exists without its history dataset"
+    fi
+    createOwned "$WORKERS_DATASET" "$WORKERS_PATH" "$project/.history" "$HISTORY_QUOTA"
     # Only the user's own tools write the archive; it is limited by the parent
     createOwned "$WORKERS_DATASET" "$WORKERS_PATH" "$project/archive" none
     ;;

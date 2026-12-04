@@ -26,14 +26,15 @@ in
     hostSpec.disk = {
       scratchUser = "jeeemieee";
       # For the 2 TB disk: 1863 GiB, of which about 1770 GiB is usable after the boot partition, swap and ZFS's own reserve
-      # If every limit were reached while /home is at its reservation, about 120 GiB would be left
+      # If every limit were reached while /home is at its reservation, about 20 GiB would be left
       # Each can be changed on the running system with `sudo zfs set <property>=<size> rpool/<dataset>`
-      # /home reserves 450 GiB (150 in use on 2026-11-30) so that ~/workers can have 350: about 90 pyFiDiM workers hold a full copy of
+      # /home reserves 450 GiB (150 in use on 2026-11-30) so that ~/workers can have 450: about 90 pyFiDiM workers hold a full copy of
       # the project with its history (about 1.7 GiB each), removed workers keep their folder for 14 days, and snapshots hold deleted data for 7
       homeReservation = "450G";
       nixQuota = "250G";
       scratchQuota = "600G";
-      workersQuota = "350G";
+      # Raised from 350 on 2026-12-03, when ~/workers filled and every worker stopped; new copies borrow the shared history
+      workersQuota = "450G";
     };
 
     # Agent workers get their folders and scratch areas in the two datasets that nixos.disk declares for them (docs/WORKERS.md)

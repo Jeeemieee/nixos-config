@@ -687,7 +687,7 @@
           mimir.hostSpec.disk.homeReservation == "450G"
           && mimir.hostSpec.disk.nixQuota == "250G"
           && mimir.hostSpec.disk.scratchQuota == "600G"
-          && mimir.hostSpec.disk.workersQuota == "350G";
+          && mimir.hostSpec.disk.workersQuota == "450G";
         assert builtins.all (path: mimir.fileSystems.${path}.fsType == "zfs") [
           "/"
           "/nix"
