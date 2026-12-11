@@ -29,7 +29,7 @@ in
       # If every limit were reached while /home is at its reservation, about 20 GiB would be left
       # Each can be changed on the running system with `sudo zfs set <property>=<size> rpool/<dataset>`
       # /home reserves 450 GiB (150 in use on 2026-11-30) so that ~/workers can have 450: about 90 pyFiDiM workers hold a full copy of
-      # the project with its history (about 1.7 GiB each), removed workers keep their folder for 14 days, and snapshots hold deleted data for 7
+      # the project with its history (about 1.7 GiB each), removed workers keep their folder for 7 days, and snapshots hold deleted data for 7
       homeReservation = "450G";
       nixQuota = "250G";
       scratchQuota = "600G";
@@ -40,6 +40,9 @@ in
     # Agent workers get their folders and scratch areas in the two datasets that nixos.disk declares for them (docs/WORKERS.md)
     hostSpec.workers = {
       user = "jeeemieee";
+      # A removed worker's folder is kept for 7 days instead of the default 14: on 2026-12-10 removed pyFiDiM workers held 286 of
+      # the 450 GiB. The server's backup keeps them longer; a restore from it was verified on 2026-12-11
+      holdDays = 7;
       # 31 GiB: 4 for ZFS's cache, 6 for the desktop (which may swap), 1 for the kernel leave 20 for the workers
       totalMemory = "20G";
       # The user's numbers: every pi session counts as an agent, and jobs keep 12 GiB

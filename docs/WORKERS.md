@@ -220,11 +220,11 @@ A worker's detail names the paths supplied by the status command for its copy, r
 workers list                                  # every worker: role, running or not, sizes, commits that nobody else holds
 workers remove <project>/<branch>/<name>      # refused while it has uncommitted changes or such commits; --force overrides
 workers remove --merged <project>             # removable implementers, then reviewers whose implementers are all removed
-workers restore <project>/<branch>/<name>     # within 14 days
+workers restore <project>/<branch>/<name>     # within the holding time: 7 days on mimir
 workers remove-session <project>-<digest>     # the scratch area and records of a project's ordinary sessions
 ```
 
-A removal archives the worker's records, reports and task file in `~/workers/<project>/archive/`, destroys its scratch area, and unmounts and marks its folder. It either completes or leaves the worker as it was: while a terminal or a program is in the worker's folder or scratch area it is refused, and can be repeated afterwards. Whether a copy has uncommitted changes is asked of git inside a closed sandbox that holds only that copy, for at most `questionSeconds` seconds; the answer is the copy's own word, since its settings can hide files, and the folder is kept for the holding time all the same. The folder is kept for `hostSpec.workers.holdDays` days (14) and can be restored with everything in it; its name stays taken meanwhile. Only a timer of the system destroys a folder, once its mark is that old: no command of yours, and so no program running as you, can.
+A removal archives the worker's records, reports and task file in `~/workers/<project>/archive/`, destroys its scratch area, and unmounts and marks its folder. It either completes or leaves the worker as it was: while a terminal or a program is in the worker's folder or scratch area it is refused, and can be repeated afterwards. Whether a copy has uncommitted changes is asked of git inside a closed sandbox that holds only that copy, for at most `questionSeconds` seconds; the answer is the copy's own word, since its settings can hide files, and the folder is kept for the holding time all the same. The folder is kept for `hostSpec.workers.holdDays` days (14 by default; mimir sets 7) and can be restored with everything in it; its name stays taken meanwhile. Only a timer of the system destroys a folder, once its mark is that old: no command of yours, and so no program running as you, can.
 
 
 - **`removable`** in the list's STATE column: an implementer whose work is merged (see the states above), whose last queued run reported nothing uncommitted, and that does not run.
