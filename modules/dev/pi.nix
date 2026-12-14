@@ -1758,12 +1758,32 @@ in
             expect "on the host, one folder per project" "$(find "$agent/sessions" -mindepth 1 -maxdepth 1 | wc -l)" "3"
 
             ## Step 3. pi itself keeps its session where the project's sessions are, so that continuing one finds it
-            reported=$(cd "$HOME/one" && echo '{"id": "1", "type": "get_state"}' | ${sandboxedPi}/bin/pi --mode rpc 2> /dev/null | jq -r 'select(.id == "1") | .data.sessionFile')
-            echo "pi's session file: $reported"
-            expect "pi's session file lies in its sessions folder" "$(case "$reported" in "$agent/sessions/--"*"--/"*.jsonl) echo yes ;; *) echo no ;; esac)" "yes"
+            # pi makes the session's folder and file with the first message, not at its start (since 1.8): one message is sent,
+            # with a stand-in key. Its answer fails, since the build has no network; the message itself is written before that
+            printf '{"openai": {"type": "api_key", "key": "stand-in"}}' > "$agent/login/auth.json"
             # The folder's name, worked out here: the project's folder name and the first twelve characters of the digest of its path
             own=$agent/sessions/one-$(printf %s "$HOME/one" | sha256sum | cut -c1-12)
-            expect "on the host it is in the project's own folder" "$([ -d "$own/$(basename "$(dirname "$reported")")" ] && echo yes || echo no)" "yes"
+            requests=$PWD/requests answers=$PWD/answers
+            mkfifo "$requests"
+            (cd "$HOME/one" && timeout 180 ${sandboxedPi}/bin/pi --mode rpc --provider openai --model gpt-4o < "$requests" > "$answers" 2> /dev/null) &
+            exec 3> "$requests"
+            echo '{"id": "1", "type": "get_state"}' >&3
+            echo '{"id": "2", "type": "prompt", "message": "words of pi"}' >&3
+            # Wait for the file that pi named, on the host; pi ends when its input does
+            reported=
+            written=
+            for _ in $(seq 120); do
+              reported=$(jq -r 'select(.id == "1") | .data.sessionFile' "$answers" 2> /dev/null | head -n 1)
+              if [ -n "$reported" ]; then written=$own/$(basename "$(dirname "$reported")")/$(basename "$reported"); fi
+              if [ -n "$written" ] && [ -s "$written" ]; then break; fi
+              sleep 1
+            done
+            exec 3>&-
+            wait
+            echo "pi's session file: $reported"
+            expect "pi's session file lies in its sessions folder" "$(case "$reported" in "$agent/sessions/--"*"--/"*.jsonl) echo yes ;; *) echo no ;; esac)" "yes"
+            expect "on the host it is in the project's own folder" "$([ -n "$written" ] && [ -s "$written" ] && echo yes || echo no)" "yes"
+            expect "it holds the message that was sent" "$(grep -c 'words of pi' "$written")" "1"
             expect "beside the project's other sessions" "$(ls "$own" | tr '\n' ' ')" "--build-home-one-- --one-- --one-again-- "
 
             ## Step 4. A login file that a session replaced by a link: the next start refuses and writes nothing through it
