@@ -3,14 +3,10 @@
 # The server's address and this machine's credentials come from restic_env and restic_password in secrets/<hostname>.yaml; this public file holds neither
 { inputs, ... }@topLevel:
 let
-  # A backup that is skipped because the server cannot be reached becomes a failure once the last successful one is older than this
-  maxAgeHours = 24;
   # How long one run waits for the server; after sleep, Tailscale needs some seconds to reconnect
   waitSeconds = 60;
 
   unit = "restic-backups-home";
-  stateDir = "/var/lib/${unit}";
-  lastSuccess = "${stateDir}/last-success";
 in
 {
   flake.modules.nixos.backup =
@@ -23,7 +19,7 @@ in
     let
       secretsFile = "${inputs.nixos-secrets}/secrets/${config.networking.hostName}.yaml";
 
-      # Decides before every run: 0 = the server answers, run the backup; 1 = no route, skip quietly; 255 = fail
+      # Decides before every run: 0 = the server answers, run the backup; 255 = fail, also when the server cannot be reached
       # It sends no credentials: any HTTP answer from the server's address counts, also "401 Unauthorized"
       serverReachable = pkgs.writeShellScript "${unit}-server-reachable" ''
         case "''${RESTIC_REPOSITORY:-}" in
@@ -41,12 +37,8 @@ in
           sleep 3
         done
 
-        # No route: quiet while the last successful backup is recent, a failure once it is not
-        if [ -e ${lastSuccess} ] && [ $(($(date +%s) - $(stat -c %Y ${lastSuccess}))) -lt ${toString (maxAgeHours * 3600)} ]; then
-          echo "The backup server cannot be reached; the last successful backup is less than ${toString maxAgeHours} hours old, skipping this run"
-          exit 1
-        fi
-        echo "The backup server cannot be reached and there is no successful backup from the last ${toString maxAgeHours} hours" >&2
+        # No route is a failure at every run: the warning repeats hourly until a backup succeeds, so that it cannot be forgotten
+        echo "The backup server cannot be reached: no backup was made. Check that this machine and the server are online and logged in to Tailscale (tailscale status)" >&2
         exit 255
       '';
     in
@@ -124,11 +116,8 @@ in
         onFailure = [ "${unit}-failed.service" ];
 
         serviceConfig = {
-          # Exit status 1 skips the run without marking the unit as failed; 255 fails it
+          # Exit status 255 fails the unit before restic starts, and the failure is reported
           ExecCondition = serverReachable;
-          StateDirectory = unit;
-          # Only reached when restic succeeded; the reachability check reads this time stamp
-          ExecStartPost = "${pkgs.coreutils}/bin/touch ${lastSuccess}";
         };
       };
 
@@ -345,40 +334,38 @@ in
                 server.succeed(f"test -s /var/lib/restic/${login}/snapshots/{snapshot}")
                 assert snapshots_on_server() == 1
 
-            with subtest("T3: no route skips the run quietly, the next run with a route succeeds, and a stale backup without a route fails"):
-                server.block()
-                laptop.execute(f"systemctl start {UNIT}")
-                assert show("Result") == "exec-condition", show("Result")
-                assert show("ActiveState") == "inactive", show("ActiveState")
-                laptop.fail(f"systemctl is-failed {UNIT}")
-                assert snapshots_on_server() == 1
-                assert notifications() == 1
-
-                server.unblock()
-                laptop.succeed(f"systemctl start {UNIT}")
-                assert snapshots_on_server() == 2
-
-                laptop.succeed("touch -d '25 hours ago' ${lastSuccess}")
+            with subtest("T3: every run without a route fails and is reported, also right after a successful backup; with a route the next run succeeds"):
                 server.block()
                 laptop.fail(f"systemctl start {UNIT}")
                 laptop.succeed(f"systemctl is-failed {UNIT}")
+                laptop.succeed(f"journalctl -u {UNIT} --no-pager | grep -q 'The backup server cannot be reached: no backup was made'")
                 expect_notification(2)
-                assert snapshots_on_server() == 2
+                assert snapshots_on_server() == 1
+
+                # The warning repeats with every run until a backup succeeds, so that it cannot be forgotten
+                laptop.fail(f"systemctl start {UNIT}")
+                expect_notification(3)
+                assert snapshots_on_server() == 1
+
                 server.unblock()
+                laptop.succeed(f"systemctl start {UNIT}")
+                laptop.fail(f"systemctl is-failed {UNIT}")
+                assert snapshots_on_server() == 2
+                assert notifications() == 3
 
             with subtest("T4a: a wrong repository password fails the backup and is reported"):
                 laptop.succeed("printf 'not-the-password' > /run/secrets/restic_password")
                 laptop.fail(f"systemctl start {UNIT}")
                 laptop.succeed(f"systemctl is-failed {UNIT}")
                 assert show("Result") == "exit-code", show("Result")
-                expect_notification(3)
+                expect_notification(4)
                 assert snapshots_on_server() == 2
 
             with subtest("T8: a repository that is not a rest-server address is refused"):
                 laptop.succeed("printf \"RESTIC_REPOSITORY='sftp:backup@server:/srv/restic'\\n\" > /run/secrets/restic_env")
                 laptop.fail(f"systemctl start {UNIT}")
                 laptop.succeed(f"journalctl -u {UNIT} --no-pager | grep -q 'must be a rest:http(s):// address; refusing to run'")
-                expect_notification(4)
+                expect_notification(5)
                 assert snapshots_on_server() == 2
 
             # With the secrets decrypted again, the backup works as before
@@ -386,7 +373,7 @@ in
             laptop.succeed(f"systemctl start {UNIT}")
             laptop.fail(f"systemctl is-failed {UNIT}")
             assert snapshots_on_server() == 3
-            assert notifications() == 4
+            assert notifications() == 5
           '';
         };
     };

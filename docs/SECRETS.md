@@ -41,13 +41,11 @@ Removing a recipient does not revoke old ciphertext or already-decrypted values;
 sops' own passphrase prompt goes through gpg-agent (a desktop pop-up, unreliable in terminals). The dev shell of this repository therefore sets `SOPS_AGE_KEY_CMD` to `age --decrypt ~/.config/sops/age/admin.age`, so age asks for the passphrase in the terminal, and provides `mkpasswd` for password hashes:
 
 ```bash
-cd ~/repos/nixos-config
-nix --extra-experimental-features 'nix-command flakes' develop "path:$PWD"
 cd ~/repos/nixos-secrets
-sops edit secrets/shared.yaml
+nix --extra-experimental-features 'nix-command flakes' develop "path:$HOME/repos/nixos-config" --command sops edit secrets/shared.yaml
 ```
 
-Run the commands one at a time: lines pasted after `nix develop` can be lost while the shell starts. Then commit and push nixos-secrets and update the pin here with `nix flake update nixos-secrets`.
+Run it as this one command: `sops` exists only inside the dev shell, and in an interactive `nix develop` it was missing again after a change of folder. The editor is `$EDITOR`, or Vim without one: `i` to type, then `Esc` and `:wq` to save. Then commit and push nixos-secrets and update the pin here with `nix flake update nixos-secrets`.
 
 `wifi_env` is an environment file: one `NAME='value'` per line, every value in single quotes. The names must match the placeholders in `modules/services/wifi.nix`: `EDUROAM_IDENTITY`, `EDUROAM_PASSWORD`, and `<NETWORK>_SSID` and `<NETWORK>_PSK` for `HOME`, `GEBBEKEN` and `HOTSPOT`. To list the names without showing values:
 
