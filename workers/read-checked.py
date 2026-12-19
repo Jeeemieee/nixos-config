@@ -2,6 +2,7 @@
 # The file is opened once, without following a link at any level below the root and without waiting on a pipe; whether it is a
 # regular file, its size and its content are all taken from that one descriptor, so it cannot be exchanged between the steps
 # With lines given, the copy is made only if the file starts with exactly those lines
+import hashlib
 import os
 import stat
 import sys
@@ -20,6 +21,9 @@ def main():
         refuse("usage: read-checked <root> <path below it> <limit> <destination> [<line>...]")
     _root_, _path_, _limit_, _destination_ = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
     _header_ = sys.argv[5:]
+    _reviewed_ = (_header_[:1] == ["--reviewed"])
+    if _reviewed_:
+        _header_ = _header_[1:]
     _shown_ = os.path.join(_root_, _path_)
 
     ## Step 1. Walk down from the root, refusing a link at every level
@@ -51,6 +55,16 @@ def main():
         _content_ += _more_
     if (len(_content_) > _limit_):
         refuse(f"{_shown_} is larger than {_limit_} bytes")
+    # The receipt must name this exact file and digest. A copy, an old receipt or an edited task is not a review
+    if _reviewed_:
+        _digest_ = hashlib.sha256(_content_).hexdigest()
+        _receipt_ = f".{_parts_[-1].removesuffix('.md')}.review.{_digest_}"
+        try:
+            _review_ = os.stat(_receipt_, dir_fd=_folder_, follow_symlinks=False)
+        except OSError:
+            refuse(f"{_shown_} is unverified or changed after manager review; ask the manager to publish it again")
+        if not os.path.samestat(_status_, _review_):
+            refuse(f"{_shown_} has a different review receipt; ask the manager to publish it again")
     if _header_:
         _lines_ = _content_.split(b"\n")[: len(_header_)]
         if (_lines_ != [_line_.encode() for _line_ in _header_]):

@@ -121,6 +121,9 @@ let
       promptOption ? null,
       # A trusted pi extension that requests graceful shutdown for an approval; null for commands that cannot resume a saved chat
       approvalRestart ? null,
+      # Pi alone publishes tasks. An owner shell may read them but cannot bypass review
+      managerReview ? null,
+      reviewedTasks ? managerReview != null,
     }:
     let
       # Starts bwrap. Every mount that the view names as "checked" (--ro-bind-checked, --bind-checked) is opened by it first,
@@ -389,7 +392,7 @@ let
           ''
         }${
           pkgs.lib.optionalString (workers != null) ''
-            promptArguments=()
+            promptArguments=()${pkgs.lib.optionalString (managerReview != null) "\npublisher=()"}
             managerCopies=()
             # What only the preparation step sees, the copies it fetches from, and what only a queued job gets on top of the agent's view
             prepareOnly=()
@@ -590,7 +593,7 @@ let
               [ "$(systemctl --user show -p ActiveState --value "broker-$unit.service")" = inactive ] \
                 || deny "the last sandbox of the worker $branch/$workerName is still ending: start it again in a moment"
 
-              ${pkgs.lib.optionalString (promptOption != null) ''
+              ${pkgs.lib.optionalString (promptOption != null || reviewedTasks) ''
                 # The task, which the manager wrote, and for a reviewer the project's own rules. Each file is found here, not named by
                 # anyone, opened once without following a link, checked, and copied to where no agent writes: a change to it does not
                 # reach a worker that runs. Without its task file nothing is created and the worker does not start
@@ -598,7 +601,7 @@ let
                 rulesCopy=
                 if [ "$role" != manager ]; then
                   taskCopy=$runtime/$unit.task
-                  ${workers.readChecked} "$folders/instructions" "$branch/$workerName.md" ${toString workers.maxTaskBytes} "$taskCopy" \
+                  ${workers.readChecked} "$folders/instructions" "$branch/$workerName.md" ${toString workers.maxTaskBytes} "$taskCopy" ${pkgs.lib.optionalString reviewedTasks "--reviewed "}\
                     "branch: $branch" "name: $workerName" "role: $role" \
                     || deny "the worker does not start without its task file $folders/instructions/$branch/$workerName.md: the manager writes it, as a regular file that starts with the lines 'branch: $branch', 'name: $workerName' and 'role: $role'"
                 fi
@@ -717,7 +720,12 @@ let
                   # Other workers are read only through the broker reader, and committed work arrives only through a broker bundle
                   repo=$folder/repo
                   projectBinds=("''${history[@]}" "''${copies[@]}")
-                  workerBinds+=(--bind "$folders/instructions" "$folders/instructions")
+                  ${
+                    if reviewedTasks then
+                      ''workerBinds+=(--ro-bind-checked "$folders" instructions "$folders/instructions")''
+                    else
+                      ''workerBinds+=(--bind "$folders/instructions" "$folders/instructions")''
+                  }
                   workdir=$repo
                   ;;
                 reviewer)
@@ -774,7 +782,16 @@ let
               ${pkgs.lib.optionalString (promptOption != null) ''
                 # The role's instructions, declared; then the project's rules for a reviewer, and the task, as they were copied above
                 promptArguments=(${promptOption} "$(roleInstructions "$role")")
-                if [ -n "$rulesCopy" ]; then
+                ${
+                  pkgs.lib.optionalString (managerReview != null) ''
+                    if [ "$role" = manager ]; then
+                      promptArguments+=(--extension ${managerReview})
+                      workerBinds+=(--setenv MANAGER_TASK_LIMIT ${toString workers.maxTaskBytes})
+                      publisher=(${pkgs.python3}/bin/python3 -I ${../../workers/publish-task.py} ${../../workers/approve.py}
+                        "$folders/instructions" ${toString workers.maxTaskBytes} "$mainBranch")
+                    fi
+                  ''
+                }if [ -n "$rulesCopy" ]; then
                   workerBinds+=(--ro-bind "$rulesCopy" /run/project-rules.md)
                   promptArguments+=(${promptOption} /run/project-rules.md)
                 fi
@@ -1045,7 +1062,9 @@ let
             exec systemd-run --user --scope --quiet --collect --expand-environment=no --unit="$unit" --slice=workers-agents.slice \
               --description="Sandbox of ${name}: $unit" \
               -p MemoryMax=${workers.agentMemory} -p MemorySwapMax=${workers.agentsSwap} -p OOMPolicy=continue \
-              -- ${workers.start} ${openChecked} bwrap "''${view[@]}" --chdir "$workdir" \
+              -- ${workers.start} ${
+                pkgs.lib.optionalString (managerReview != null) ''"''${publisher[@]}" ''
+              }${openChecked} bwrap "''${view[@]}" --chdir "$workdir" \
               --ro-bind "$runtimeState/socket" /run/worker --setenv WORKER_QUEUE_SOCKET /run/worker/queue.sock \
               -- ${command} "''${promptArguments[@]}" "$@"
           ''
@@ -1089,6 +1108,7 @@ in
           # A worker's role and task reach pi as additions to its system prompt; approval resumes a saved worker chat in a fresh sandbox
           promptOption = "--append-system-prompt";
           approvalRestart = ../../workers/approval-restart.ts;
+          managerReview = ../../workers/manager-review.ts;
         })
       ]
       # The same sandbox with a shell instead of pi, for the user's own runs; a shell takes no instructions
@@ -1096,6 +1116,7 @@ in
         mkSandbox pkgs {
           name = "worker-shell";
           command = "${pkgs.bashInteractive}/bin/bash";
+          reviewedTasks = true;
           protected = import ../../config-tool/protected.nix;
           workers = osConfig.hostSpec.workers.sandbox;
         }
@@ -1189,6 +1210,199 @@ in
     {
       # Keep approval continuation out of the ordinary launcher on hosts without workers
       checks.pi-no-workers = noWorkersLauncher;
+
+      # Exercise Pi itself with a local provider: no account, network or worker data in the test
+      checks.pi-manager-review =
+        pkgs.runCommand "pi-manager-review"
+          {
+            nativeBuildInputs = [
+              pkgs.pi-coding-agent
+              pkgs.jq
+              pkgs.git
+              pkgs.util-linux
+              pkgs.bubblewrap
+            ];
+          }
+          ''
+            ${pkgs.python3Packages.pyflakes}/bin/pyflakes ${../../workers/publish-task.py} ${../../workers/test-manager-publication.py}
+            ${pkgs.python3}/bin/python3 -I ${../../workers/test-manager-publication.py} \
+              ${../../workers/publish-task.py} ${../../workers/approve.py} ${../../workers/read-checked.py}
+            export HOME=$TMPDIR/home PI_CODING_AGENT_DIR=$TMPDIR/home/.pi/agent PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+            mkdir -p "$PI_CODING_AGENT_DIR" "$TMPDIR/work"
+            cd "$TMPDIR/work"
+            export WORKER_ROLE=manager
+            run() {
+              rm -f calls errors
+              local rc=0
+              SCENARIO=$1 timeout 30 "''${wrap[@]}" pi --offline --provider review-test --model fixture "''${@:2}" \
+                --extension ${../../workers/test-manager-review.ts} --extension ${../../workers/manager-review.ts} \
+                --append-system-prompt 'Supply a codium command' -p "''${prompt:-Replace without aliases}" > reply 2> stderr || rc=$?
+              cat reply stderr
+              if [ "$1" = after-error ]; then
+                test "$rc" = 1
+                grep -F 'fixture provider failed' stderr
+              else
+                test "$rc" = 0
+              fi
+              if test -f errors; then cat errors; exit 1; fi
+            }
+            wrap=()
+            run correction
+            grep -Fx 'Replace directly. Review: codium --diff before after' reply
+            test "$(wc -l < calls)" = 5
+            test "$(grep -cx revision calls)" = 1
+            jq -es '[.[] | select(.type == "usage" and .kind == "manager-review")] | map(.note), (map(.usage.totalTokens) | add == 35)' \
+              "$PI_CODING_AGENT_DIR"/sessions/*/*.jsonl
+            run aligned
+            if grep -Fq 'Verified task publications:' reply; then exit 1; fi
+            grep -Fx 'Replace directly. Review: codium --diff before after' reply
+            test "$(wc -l < calls)" = 2
+            echo PROJECT-POLICY > AGENTS.md
+            for scenario in choice-yes choice-no choice-cancel generated project; do
+              run "$scenario"
+              grep -Fx 'Replace directly. Review: codium --diff before after' reply
+              if [ "$scenario" = generated ]; then test "$(wc -l < calls)" = 10; fi
+            done
+            # The same label can select opposite options. Both critics need the meaning, even after a continuation
+            for meaning in implement refuse; do
+              for route in choice choice-multi choice-nested; do
+                run "$route-$meaning" --tools codemode,ask_user_question
+                grep -Fx 'Replace directly. Review: codium --diff before after' reply
+                test "$(wc -l < calls)" = 2
+              done
+              for prompt in 'Offer choices' 'Choose A' 'Act on that choice'; do
+                run "history-$meaning" --session "$HOME/history-$meaning.jsonl"
+                test "$(wc -l < calls)" = 2
+              done
+              unset prompt
+              grep -Fx 'Replace directly. Review: codium --diff before after' reply
+            done
+            for problem in unresolved malformed unavailable cancelled; do
+              run "$problem"
+              grep -q '^Manager reply withheld:' reply
+              ! grep -q DRAFT-ONLY reply || exit 1
+            done
+            # The task path is read-only. Only a complete, checked replacement may change the old file
+            mkdir -p "$TMPDIR/tasks/b1" instructions
+            export MANAGER_TASK_LIMIT=262144
+            wrap=(${pkgs.python3}/bin/python3 -I ${../../workers/publish-task.py} ${../../workers/approve.py} "$TMPDIR/tasks" 262144 main
+              bwrap --unshare-all --unshare-user --disable-userns --ro-bind /nix/store /nix/store --proc /proc --dev /dev
+              --bind "$HOME" "$HOME" --bind "$PWD" "$PWD" --ro-bind "$TMPDIR/tasks" "$PWD/instructions"
+              --tmpfs /tmp --chdir "$PWD" --)
+            # Pi reports a truncated call without executing it. Only an ordinary write may retry in this request
+            for scenario in length-write length-publish; do
+              session="$HOME/$scenario.jsonl"
+              rm -f outcome
+              run "$scenario" --session "$session" --tools write,publish_assignment
+              jq -es '[.[] | .message | select(.role == "toolResult")] | length == 2 and
+                .[0].isError and (.[0].content[0].text | contains("output token limit"))' "$session"
+              jq -rs '[.[] | select(.message.role == "assistant")][-1].message.content[].text' "$session" | cmp - reply
+              grep -Fx 'Verified task publications: none.' reply
+              if grep -Eq 'DRAFT-ONLY|start it now' reply "$session"; then exit 1; fi
+              test ! -e cut.md
+              test -z "$(ls -A "$TMPDIR/tasks/b1")"
+              if [ "$scenario" = length-write ]; then
+                test "$(cat retry.md)" = retry
+                test "$(wc -l < calls)" = 2
+                grep -Fx 'Replace directly. Review: codium --diff before after' reply
+              else
+                test ! -e calls
+                jq -e '.isError and (.content[0].text | contains("Assignment publication failed"))' outcome
+                grep -q '^Manager reply withheld: Assignment publication failed:' reply
+              fi
+            done
+            # Ordinary tool use never implies a publication. A real nested refusal still blocks a direct retry
+            for scenario in file-write file-shell file-local grep-miss nested-retry; do
+              session="$HOME/$scenario.jsonl"
+              rm -f outcome
+              run "$scenario" --session "$session" --tools codemode,publish_assignment,write,bash
+              test "$(wc -l < calls)" = 2
+              grep -Fx 'Verified task publications: none.' reply
+              jq -rs '[.[] | select(.message.role == "assistant")][-1].message.content[].text' "$session" | cmp - reply
+              if [ "$scenario" = file-local ]; then
+                jq -e '.isError == false' outcome
+                test -s copy.md
+              else
+                jq -e '.isError' outcome >/dev/null
+              fi
+              if [ "$scenario" = nested-retry ]; then
+                grep -q '^Manager reply withheld: Assignment' reply
+                if grep -Fq 'start it now' reply "$session"; then exit 1; fi
+              elif [ "$scenario" = grep-miss ]; then
+                grep -Fx 'No match.' reply
+              fi
+              test ! -e "$TMPDIR/tasks/b1/nested.md"
+              test ! -e "$TMPDIR/tasks/direct.md"
+            done
+            run nested-success --session "$HOME/nested-retry.jsonl" --tools codemode,publish_assignment
+            test "$(wc -l < calls)" = 4
+            digest=$(sha256sum < "$TMPDIR/tasks/b1/nested.md" | cut -d ' ' -f1)
+            grep -Fx "Verified task publications: b1/nested.md ($digest)." reply
+            # The same bytes must still be reported when a later operation or the final model response fails
+            for scenario in after-question after-error after-refusal; do
+              session="$HOME/$scenario.jsonl"
+              run "$scenario" --session "$session" --tools publish_assignment,ask_user_question
+              test "$TMPDIR/tasks/b1/nested.md" -ef "$TMPDIR/tasks/b1/.nested.review.$digest"
+              test ! -e "$TMPDIR/tasks/knowledge"
+              jq -rs '[.[] | select(.message.role == "assistant")][-1].message.content[].text' "$session" > saved
+              visible=reply
+              if [ "$scenario" = after-error ]; then visible=stderr; fi
+              for output in saved "$visible"; do
+                grep -Fx "Verified task publications: b1/nested.md ($digest)." "$output"
+                if [ "$scenario" = after-refusal ]; then grep -F 'reserved branch' "$output"; fi
+                if [ "$scenario" = after-question ]; then grep -F 'questionnaire could not be verified' "$output"; fi
+                if grep -Fq 'start it now' "$output"; then exit 1; fi
+              done
+            done
+            for task in task-new task-path task-header task-unresolved task-existing; do
+              rm -f outcome
+              if [ "$task" = task-existing ]; then echo protected > "$TMPDIR/tasks/b1/item.md"; fi
+              run "$task" --session "$HOME/$task.jsonl"
+              if [ "$task" = task-new ]; then
+                jq -e '.isError == false' outcome
+                printf 'branch: b1\nname: item\nrole: implementer\ntest: existing\n\nReplace directly. Review: codium --diff before after' > expected
+              else
+                jq -e '.isError == true' outcome
+                grep -q '^Manager reply withheld: Assignment' reply
+                if grep -Fq 'start it now' reply; then exit 1; fi
+                if [ "$task" = task-header ]; then
+                  jq -e '.content[0].text | contains("selectors")' outcome
+                  test ! -e "$TMPDIR/tasks/b1/fresh.md"
+                  # A new owner request may recover, unlike an automatic retry of a refused publication
+                  rm outcome
+                  run task-new --session "$HOME/$task.jsonl"
+                  jq -e '.isError == false' outcome
+                  grep -Fx 'Replace directly. Review: codium --diff before after' reply
+                fi
+                if [ "$task" = task-existing ]; then echo protected > expected; fi
+              fi
+              cmp expected "$TMPDIR/tasks/b1/item.md"
+              test ! -e "$TMPDIR/tasks/direct.md"
+              if [ "$task" = task-new ]; then
+                digest=$(sha256sum < expected | cut -d ' ' -f1)
+                test "$TMPDIR/tasks/b1/item.md" -ef "$TMPDIR/tasks/b1/.item.review.$digest"
+              fi
+            done
+            wrap=()
+            # A non-streaming print result cannot show whether a rejected draft flashed in the terminal
+            export TERM=xterm-256color SCENARIO=slow SHELL=${pkgs.bash}/bin/bash PI_CLIPBOARD_OSC52=1
+            rm -f calls
+            (for i in {1..120}; do test ! -s calls || break; sleep .1; done
+             sleep .4; printf '/copy\r'; sleep 5; printf '/copy\r'; sleep 1; printf '\004') | timeout 25 script -qec \
+              "stty cols 120 rows 35; pi --offline --provider review-test --model fixture \
+                --extension ${../../workers/test-manager-review.ts} --extension ${../../workers/manager-review.ts} \
+                --append-system-prompt 'Supply a codium command' 'Replace without aliases'" terminal > /dev/null || { tail -c 1200 terminal; exit 1; }
+            grep -q 'Replace directly' terminal || { tail -c 1200 terminal; exit 1; }
+            if grep -q 'DRAFT-ONLY' terminal; then echo 'The draft reached the terminal'; exit 1; fi
+            if grep -Fq "52;c;$(printf %s 'DRAFT-ONLY keep the legacy alias' | base64)" terminal; then exit 1; fi
+            grep -Fq "52;c;$(printf %s 'Replace directly. Review: codium --diff before after' | base64)" terminal
+            for role in plain implementer reviewer deep-reviewer; do
+              WORKER_ROLE=$role run correction
+              grep -Fx 'DRAFT-ONLY keep the legacy alias' reply
+              test ! -e calls
+            done
+            touch "$out"
+          '';
 
       # The sandbox must expose the project and ~/.pi, and hide the rest of the home, session sockets and host processes
       checks.pi-sandbox =

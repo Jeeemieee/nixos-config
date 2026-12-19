@@ -78,6 +78,22 @@ def digest(
     return hashlib.sha256("\n".join(tests).encode()).hexdigest()
 
 
+def taskTests(
+    content: Annotated[bytes, "A task with its three fixed header lines"],
+    name: Annotated[str, "The task to name in a refusal"],
+):
+    """Publication and approval must interpret the same test selectors"""
+    _tests_ = []
+    for _line_ in content.decode(errors="replace").split("\n")[3:]:
+        if not _line_.startswith("test:"):
+            break
+        _test_ = _line_[len("test:") :].strip()
+        if not TEST.fullmatch(_test_):
+            raise Refused(f"the task file of {name} names a test that is not a test's name: {plain(_test_, 80)}")
+        _tests_.append(_test_)
+    return _tests_
+
+
 class Worker:
     """One worker's records and folders, and what the tools read from them"""
 
@@ -127,15 +143,7 @@ class Worker:
         """The task bytes used by approval, and the tests named directly below its fixed header"""
         _content_, _ = self._copied(self.instructions, f"{self.branch}/{self.worker}.md")
         _content_ = _content_ or b""
-        _tests_ = []
-        for _line_ in _content_.decode(errors="replace").split("\n")[3:]:
-            if not _line_.startswith("test:"):
-                break
-            _test_ = _line_[len("test:") :].strip()
-            if not TEST.fullmatch(_test_):
-                raise Refused(f"the task file of {self.name} names a test that is not a test's name: {plain(_test_, 80)}")
-            _tests_.append(_test_)
-        return _content_, _tests_
+        return _content_, taskTests(_content_, self.name)
 
     def added(self):
         """The tests that the manager added in the worker's task file"""

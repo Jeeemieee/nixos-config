@@ -21,6 +21,22 @@
 - The check `pi-sandbox-git` tests both points with controls: a program named in a repository's settings runs at `git status` outside the sandbox, and git names the folder above as the project when `core.worktree` says so
 - Not covered: the network stays open (pi needs it for the model), so project contents can still leave the machine; whatever runs in the sandbox can read and change the login file, which every session of every project shares, and the sessions of its own project, as pi itself must. It can overwrite or remove the login, which logs the other sessions out; it cannot make them run a command through it ([UPKEEP.md](UPKEEP.md)); files in the project that you later run outside the sandbox (scripts, `flake.nix` via direnv) need the same review as any code an agent wrote. No Docker and no GPU inside yet
 
+## Automatic manager review
+
+The Pi launcher loads `workers/manager-review.ts` only for managers. There is nothing to start separately. End all old manager sessions before switching: their existing mounts still allow direct task writes. Start the managers again afterwards. No critic can run a tool, grant approval or stand in for an independent code reviewer.
+
+Two requests to the selected model run together in fresh contexts. One checks the draft against your requests. The other also checks the manager and project instructions. They receive the draft, your recent messages and submitted answers with the questions and options shown (up to 32,000 text units), the replies preceding those messages (8,000 units in total) and task publication results. Only the current conversation branch counts. They do not read other chats, images or arbitrary tool output. An extension's follow-up is not your decision. Neither is a cancelled questionnaire.
+
+Pi marks the origin of new messages. Older, unmarked messages cannot establish your intent. When evidence is omitted, both critics must explicitly find the request self-contained. If a necessary decision is missing, restate it in the conversation. Supply the latest request as interactive text, not an image or an automated prompt. The model can still misinterpret a decision. It cannot verify facts on disk.
+
+Both must pass. If either finds a discrepancy, the model revises once and both check the replacement. This costs two extra model calls, or five with a revision. Pi records their usage and elapsed times. If review fails, times out after two minutes or still finds a conflict, the manager withholds the reply or refuses the assignment. The terminal hides streaming reply text until review finishes. Raw JSON and RPC streams are not a private display: they can include partial events.
+
+A manager uses `publish_assignment` for a complete task. Pi alone inherits a private connection to the task writer. Ordinary tools and queued jobs have no writable instructions mount. Pi records the writer's receipts separately from the manager's words, even for calls made by another tool. A refused publication withholds the reply, reports the reason and blocks another attempt until your next request. Check the task before retrying.
+
+After any tool use, read the final `Verified task publications` line, not the model's claim. It lists confirmed task paths and SHA-256 digests for your current request, or `none` if Pi received no receipts. An ordinary file write or shell command cannot publish a task. A later error does not undo a publication: the list remains in the saved reply and, for a failed or aborted `-p` response, on standard error. The [worker launcher](WORKERS.md) refuses an unverified task, including one created before automatic review. Your separate approval remains necessary.
+
+`pi-manager-review` exercises the installed Pi with a deterministic offline provider, a test terminal and a disposable task folder. It checks the protocol, not the judgement of a live model.
+
 ## Declared configuration
 
 `homeManager.pi` also declares pi's configuration, as read-only links into the Nix store that replace existing files of the same name:
