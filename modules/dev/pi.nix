@@ -141,7 +141,7 @@ let
           exit 1
         '';
       };
-      # A manager's stable instructions name the live broker routes, because other workers' folders are never mounted in its sandbox
+      # Use the broker even when another manager's repository is visible in the sandbox
       appendedRoleFiles =
         if workers == null then
           { }
@@ -150,18 +150,18 @@ let
           // {
             manager = pkgs.runCommand "worker-role-manager.md" { } ''
               cat ${workers.roleFiles.manager} > "$out"
-              printf '\n%s\n%s\n%s\n%s\n%s\n' \
-                'No other worker folder is mounted in a manager sandbox. Read every earlier or later worker through `worker-read <branch>/<name> <folder|reports|records|repo|sessions|scratch|diff|refs> [<path>]`.' \
+              printf '\n%s\n' \
+                'Read other workers only through `worker-read <branch>/<name> <folder|reports|records|repo|sessions|scratch|diff|refs> [<path>]`.' \
                 'Receive committed work only through `worker-bundle <branch>/<name> > <file>`, and run `git fetch <file> worker/<branch>/<name>:refs/workers/<branch>/<name>` only after `worker-bundle` exits 0.' \
-                'A manager session that was already running when static mounts were removed keeps its old mounts until its next start. On the next start use only `worker-read` and `worker-bundle`; `workers status` shows its recorded `workers start <project>/manager/<name>` command, and `workers start --continue <project>/manager/<name>` resumes its chat.' \
-                'Manager advice must be written to `reports/advice/<branch>/<worker>.md` with the exact worker, form-sha256, task-sha256, and tests-commit headers; use `worker-read` for the form, the manager-owned task file for the task hash, and the project branch commit that supplies the tests.' \
-                'After each implementer reports completion, start a separate reviewer or deep-reviewer worker. Do not ask the implementer to wait for or perform its own review.' >> "$out"
+                'A manager session that was already running when static mounts were removed keeps its old mounts until its next start. On the host, `workers status` shows the user the recorded `workers start <project>/manager/<name>` command. `workers start --continue <project>/manager/<name>` resumes the chat.' \
+                'Write advice from `repo/` to `../reports/advice/<branch>/<worker>.md`. Start with `worker: <project>/<branch>/<worker>`, `form-sha256: <digest>`, `task-sha256: <digest>` and `tests-commit: <commit>`, one per line. Use `worker-read --sha256 <branch>/<worker> reports intent.md`, the verified digest of the current task and the project branch commit supplying the tests.' \
+                'After each implementation, offer the user the start command for its independent package reviewer. Only the user starts workers. Deep review never replaces package review. Do not ask the implementer to wait for or perform its own review.' >> "$out"
             '';
             implementer = pkgs.runCommand "worker-role-implementer.md" { } ''
               cat ${workers.roleFiles.implementer} > "$out"
-              printf '\n%s\n%s\n' \
+              printf '\n%s\n' \
                 'When approval and the required baseline both exist, a supported open interactive pi session saves the current answer and chat, then continues automatically in a fresh writable sandbox. If automatic continuation is unavailable or its startup fails, follow the exact manual `pi --branch <branch> --name <name> -c` recovery command printed by the tool.' \
-                'Finish the implementation and validation, then write a clear handoff and stop. Do not wait for a reviewer in the implementation session.' >> "$out"
+                'After the handoff, stop. Do not wait for a reviewer in the implementation session.' >> "$out"
             '';
           };
       # Every role runs queued jobs: which of the queue's modes to use is the tools' word, appended to each role's text

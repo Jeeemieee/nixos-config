@@ -218,16 +218,24 @@ with subtest("V9 and V21: a worker gets its role's file and its own task file, c
         assert lines[0::2] == ["argument: --instructions"] * (1 + len(files)) and lines[3::2] == [f"argument: {file}" for file in files], out
         assert f"worker-role-{role}.md" in lines[1] and f"Your role in this session is {role}." in out and f"    role: {role}" in out and "    Do the thing." in out, out
         if role == "implementer":
-            assert "Finish the implementation and validation, then write a clear handoff and stop. Do not wait for a reviewer in the implementation session." in out, out
+            implementerInstructions = out
     out = machine.succeed(start("--role manager", launcher="worker-args"))
     print("V21 manager:", out)
     assert [line for line in out.splitlines() if line.startswith("argument:")][0] == "argument: --instructions" and out.count("argument:") == 2 and "role in this session is manager" in out, out
-    assert "No other worker folder is mounted in a manager sandbox. Read every earlier or later worker through `worker-read <branch>/<name> <folder|reports|records|repo|sessions|scratch|diff|refs> [<path>]`." in out, out
+    # The user starts the package reviewer. A deep review cannot replace it
+    assert "start a separate reviewer or deep-reviewer worker" not in out, out
+    assert "After each implementation, offer the user the start command for its independent package reviewer. Only the user starts workers. Deep review never replaces package review." in out, out
+    assert "Do not ask the implementer to wait for or perform its own review." in out, out
+    assert "After the handoff, stop. Do not wait for a reviewer in the implementation session." in implementerInstructions, implementerInstructions
+    # The broker route applies even when another manager's repository is visible
+    assert "No other worker folder is mounted" not in out, out
+    assert "Read other workers only through `worker-read <branch>/<name> <folder|reports|records|repo|sessions|scratch|diff|refs> [<path>]`." in out, out
     assert "Receive committed work only through `worker-bundle <branch>/<name> > <file>`" in out, out
     assert "A manager session that was already running when static mounts were removed keeps its old mounts until its next start." in out, out
-    assert "`workers status` shows its recorded `workers start <project>/manager/<name>` command" in out, out
-    assert "After each implementer reports completion, start a separate reviewer or deep-reviewer worker. Do not ask the implementer to wait for or perform its own review." in out, out
-    assert "Manager advice must be written to `reports/advice/<branch>/<worker>.md` with the exact worker, form-sha256, task-sha256, and tests-commit headers; use `worker-read` for the form, the manager-owned task file for the task hash, and the project branch commit that supplies the tests." in out, out
+    assert "`workers status` shows the user the recorded `workers start <project>/manager/<name>` command" in out, out
+    assert "Write advice from `repo/` to `../reports/advice/<branch>/<worker>.md`." in out, out
+    assert "Start with `worker: <project>/<branch>/<worker>`, `form-sha256: <digest>`, `task-sha256: <digest>` and `tests-commit: <commit>`, one per line." in out, out
+    assert "Use `worker-read --sha256 <branch>/<worker> reports intent.md`, the verified digest of the current task and the project branch commit supplying the tests." in out, out
     # A stand-in that takes no instructions gets none
     assert machine.succeed(start("--branch b1 --name i1", 'echo "arguments=$#"')).strip() == "arguments=0"
 
