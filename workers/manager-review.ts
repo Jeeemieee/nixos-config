@@ -45,57 +45,44 @@ function publicationStatus(ctx: ExtensionContext) {
   return { branch, publications: publications.reverse(), usedTools, failure };
 }
 
-// Pi also stores extension prompts as user messages. Only use attributed interactive text
-// and the structured response of the declared question tool, never arbitrary tool output
+// The critics see the conversation the manager itself sees: every owner message in full, back to the latest compaction,
+// whose summary stands for what came before. Nothing the owner sends is limited or refused here
 function requests(branch: SessionEntry[]) {
   const owner: string[] = [];
   const questionnaires = [];
   const precedingReplies: (string | null)[] = [];
-  let remaining = 32000;
-  let replyBudget = 8000;
-  let earlierMessagesOmitted = false;
+  let earlierConversationSummary: string | undefined;
+  let keptFrom: string | undefined;
   let awaitingReply = false;
   for (let i = branch.length - 1; i >= 0; i--) {
     const entry = branch[i];
-    if (entry.type === "custom") {
-      if (entry.customType !== "manager-question") continue;
-      const decision = entry.data as object | null;
-      if (!decision || (remaining -= JSON.stringify(decision).length) < 0) {
-        if (!owner.length) throw new Error("The questionnaire could not be verified. Restate the decision in text.");
-        earlierMessagesOmitted = true;
-        break;
-      }
-      questionnaires.push({ ...decision, laterOwnerMessages: owner.length });
+    if (entry.type === "compaction" && earlierConversationSummary === undefined) {
+      earlierConversationSummary = entry.summary;
+      keptFrom = entry.firstKeptEntryId;
       continue;
     }
-    if (entry.type !== "message") continue;
-    const message = entry.message;
-    if (awaitingReply && message.role === "assistant" && message.stopReason === "stop") {
-      awaitingReply = false;
-      const answer = text(message);
-      replyBudget -= answer.length;
-      if (replyBudget < 0) earlierMessagesOmitted = true;
-      precedingReplies[owner.length - 1] = replyBudget < 0 ? "[Omitted]" : answer;
+    if (entry.type === "custom" && entry.customType === "manager-question") {
+      // A questionnaire whose details could not be recorded is noted, not refused
+      questionnaires.push({ ...((entry.data as object | null) ?? { unrecorded: true }), laterOwnerMessages: owner.length });
+    } else if (entry.type === "message") {
+      const message = entry.message;
+      if (awaitingReply && message.role === "assistant" && message.stopReason === "stop") {
+        awaitingReply = false;
+        precedingReplies[owner.length - 1] = text(message);
+      }
+      // Generated prompts are not the owner's; every other user message is, whatever its length or content
+      if (message.role === "user" && !("managerSource" in message && message.managerSource === "extension")) {
+        const images = Array.isArray(message.content) ? message.content.filter(part => part.type === "image").length : 0;
+        owner.push([text(message), ...Array(images).fill("[image]")].join("\n"));
+        precedingReplies.push(null);
+        // A message typed during review followed no reply the owner had seen
+        awaitingReply = !("managerDeferred" in message && typeof message.managerDeferred === "string");
+      }
     }
-    if (message.role !== "user") continue;
-    const source = "managerSource" in message ? message.managerSource : undefined;
-    if (source === "extension") continue;
-    const prompt = text(message);
-    if (source !== "interactive" || !prompt.trim() || prompt.length > remaining ||
-        (Array.isArray(message.content) && message.content.some(part => part.type === "image"))) {
-      if (!owner.length) throw new Error("No complete attributed request. Give the requirement as shorter interactive text.");
-      earlierMessagesOmitted = true;
-      break;
-    }
-    owner.push(prompt);
-    precedingReplies.push(null);
-    // A message typed during review followed no reply the owner had seen
-    awaitingReply = !("managerDeferred" in message && typeof message.managerDeferred === "string");
-    remaining -= prompt.length;
+    if (keptFrom !== undefined && entry.id === keptFrom) break;
   }
-  if (!owner.length) throw new Error("No owner request available for review.");
   return { owner: owner.reverse(), precedingReplies: precedingReplies.reverse(), questionnaires: questionnaires.reverse(),
-    earlierMessagesOmitted };
+    earlierConversationSummary };
 }
 
 async function review(pi: ExtensionAPI, ctx: ExtensionContext, rules: string, kind: "reply" | "assignment", draft: string,
@@ -104,9 +91,9 @@ async function review(pi: ExtensionAPI, ctx: ExtensionContext, rules: string, ki
   const evidence = { ...requests(status.branch), publications: status.publications };
   const model = ctx.model;
   if (!model || !rules.trim()) throw new Error("Manager model or rules missing; restart the manager.");
-  const pass = evidence.earlierMessagesOmitted ? "SELF-CONTAINED" : "PASS";
+  const pass = "PASS";
   const protocol = `${verdict}
-If earlierMessagesOmitted, require self-contained evidence despite missing history.
+earlierConversationSummary, when present, summarises the conversation before the owner messages shown.
 If all checks pass, return only ${pass}.`;
   const cancel = new AbortController();
   const deadline = AbortSignal.timeout(120000);
@@ -158,7 +145,7 @@ If all checks pass, return only ${pass}.`;
     }
     return (await Promise.all(critics)).flatMap(result => {
       if (result.trim() === pass) return [];
-      if (result.startsWith("MISSING:") || result.trim() === "PASS") throw new Error("Insufficient owner evidence. Restate the relevant decision.");
+      if (result.startsWith("MISSING:")) throw new Error(`The assignment needs a decision first: ${result.trim().slice(8, 400).trim()}`);
       if (!/^CHANGE:\s*\S/.test(result.trim())) throw new Error("Unrecognised critic verdict.");
       return [result];
     });

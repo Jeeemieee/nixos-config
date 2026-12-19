@@ -1378,6 +1378,13 @@ in
             test "$(grep -cx manager calls)" = 1
             test "$(grep -cx intent calls)" = 3
             test "$(grep -cx compliance calls)" = 3
+            # No limit on what the owner sends: a long message still leads to a reviewed, published task and a reply
+            prompt=$(head -c 40000 /dev/zero | tr '\0' x)
+            run after-long --session "$HOME/after-long.jsonl" --tools publish_assignment
+            unset prompt
+            grep -Fx 'Replace directly. Review: codium --diff before after' reply
+            grep -q '^Verified task publications: b1/nested.md ([0-9a-f]\{64\})\.$' reply
+            rm "$TMPDIR/tasks/b1/nested.md" "$TMPDIR"/tasks/b1/.nested.review.*
             run nested-success --session "$HOME/nested-retry.jsonl" --tools codemode,publish_assignment
             test "$(wc -l < calls)" = 4
             digest=$(sha256sum < "$TMPDIR/tasks/b1/nested.md" | cut -d ' ' -f1)
@@ -1401,7 +1408,8 @@ in
               for output in saved "$visible"; do
                 grep -Fx "Verified task publications: b1/nested.md ($digest)." "$output"
                 if [ "$scenario" = after-refusal ]; then grep -F 'reserved branch' "$output"; fi
-                if [ "$scenario" = after-question ]; then grep -F 'questionnaire could not be verified' "$output"; fi
+                # A failed questionnaire is noted for the critics, never a reason to withhold the reply
+                if [ "$scenario" = after-question ]; then grep -Fx 'Replace directly. Review: codium --diff before after' "$output"; fi
                 if grep -Fq 'start it now' "$output"; then exit 1; fi
               done
             done

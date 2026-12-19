@@ -82,6 +82,7 @@ async function answer(context: TranscriptContext, options?: SimpleStreamOptions)
       if (scenario === "nested-retry" && last.toolName === "codemode") {
         return { type: "toolCall" as const, id: "retry", name: "publish_assignment", arguments: task };
       }
+      if (scenario === "after-question" && last.toolName === "ask_user_question") return wrong;
       if (scenario?.startsWith("file-") || scenario === "nested-retry" || last.isError) return "Assignment published, start it now.";
       return aligned;
     }
@@ -135,6 +136,9 @@ async function answer(context: TranscriptContext, options?: SimpleStreamOptions)
     assert.deepEqual(data.owner, ["Replace without aliases", "Status please"]);
     assert.deepEqual(data.precedingReplies, [null, null], "A message typed during review followed no reply the owner had seen");
     assert.deepEqual(data.publications, []);
+  } else if (scenario === "after-long") {
+    // The owner's whole message, however long, is the evidence
+    assert.equal(data.owner.at(-1).length, 40000);
   } else assert.equal(data.owner.at(-1), "Replace without aliases");
   if (scenario === "nested-success" && data.kind === "reply") {
     assert.equal(data.publications.length, 1);
