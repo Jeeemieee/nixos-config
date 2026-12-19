@@ -10,6 +10,9 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const sessions = new Set<string>();
 let release: (() => void) | undefined;
+let managerSession: string | undefined;
+let retried = false;
+let queued = false;
 const aligned = "Replace directly. Review: codium --diff before after";
 const wrong = "DRAFT-ONLY keep the legacy alias";
 
@@ -20,9 +23,45 @@ async function answer(context: TranscriptContext, options?: SimpleStreamOptions)
   const meaning = scenario?.endsWith("refuse") ? "Do not implement" : "Implement now";
   const nested = (name: string, args: object) => ({ type: "toolCall" as const, id: "parent", name: "codemode",
     arguments: { code: `return await tools.${name}(${JSON.stringify(args)})` } });
-  const task = { content: `branch: b1\nname: nested\nrole: implementer\n\n${aligned}` };
+  const task = { content: `branch: b1\nname: ${scenario === "after-queued" ? "queued" : "nested"}\nrole: implementer\n\n${aligned}` };
   if (!role) {
     const last = context.messages.at(-1);
+    const note = last?.role === "user" ? (typeof last.content === "string" ? last.content : last.content[0]?.text) : "";
+    if (note?.startsWith("Manager reply advice")) {
+      assert.ok(managerSession && options?.sessionId === managerSession && !sessions.has(managerSession));
+      assert.equal(getCurrentTools(context.messages).length, 0);
+      assert.match(prompt, /Supply a codium command/);
+      assert.ok(context.messages.some(message => message.role === "user" && JSON.stringify(message.content).includes("Replace without aliases")));
+      assert.ok(note.includes(wrong));
+      if (scenario === "after-queued") assert.doesNotMatch(JSON.stringify(context.messages), /Status please/);
+      if (scenario === "missing") assert.match(note, /MISSING: which version/);
+      else if (!["malformed", "unavailable", "cancelled"].includes(scenario!)) {
+        assert.match(note, /CHANGE: remove alias/);
+        if (scenario !== "partial") assert.match(note, /CHANGE: supply command/);
+      }
+      if (scenario === "revision-retry" && !retried) {
+        retried = true;
+        throw new Error("fixture 503");
+      }
+      appendFileSync("calls", "manager\n");
+      if (scenario === "unresolved") {
+        assert.ok(context.messages.some(message => message.role === "toolResult" && JSON.stringify(message.content).includes("LOCAL-EVIDENCE")));
+        return "Manager decision: no command needed.";
+      }
+      if (scenario === "revision-tool") return { type: "toolCall" as const, id: "repeat", name: "write", arguments: { path: "repeated", content: "bad" } };
+      return aligned;
+    }
+    assert.ok(!retried, "Retry lost the manager's tool-free revision context");
+    managerSession = options?.sessionId;
+    if (scenario === "after-queued" && note === "Status please") {
+      assert.ok(getCurrentTools(context.messages).length);
+      assert.match(JSON.stringify(context.messages), /Verified task publications: b1\/queued\.md/, "First reply and receipt missing before queued request");
+      return "SECOND-ANSWER";
+    }
+    if (scenario === "aligned") {
+      assert.doesNotMatch(JSON.stringify(context.messages), /DRAFT-ONLY|CHANGE: remove alias|Manager reply advice/);
+      assert.ok(getCurrentTools(context.messages).length);
+    }
     if (scenario?.startsWith("length-") && (last?.role !== "toolResult" || last.toolCallId === "cut")) {
       // Retry only once, after Pi has reported that the truncated call did not execute
       const id = last?.role === "toolResult" ? "retry" : "cut";
@@ -31,6 +70,7 @@ async function answer(context: TranscriptContext, options?: SimpleStreamOptions)
     }
     if (last?.role === "toolResult") {
       appendFileSync("outcome", JSON.stringify(last));
+      if (scenario === "unresolved" || scenario === "after-advice" || scenario === "after-queued") return wrong;
       if (scenario === "grep-miss") return "No match.";
       if (scenario === "after-error") throw new Error("fixture provider failed");
       if (scenario === "after-question" && last.toolName === "publish_assignment") {
@@ -55,6 +95,7 @@ async function answer(context: TranscriptContext, options?: SimpleStreamOptions)
       if (scenario.includes("nested")) return nested("ask_user_question", { questions });
       return { type: "toolCall" as const, id: "choice", name: "ask_user_question", arguments: { questions } };
     }
+    if (scenario === "unresolved") return { type: "toolCall" as const, id: "probe", name: "bash", arguments: { command: "echo LOCAL-EVIDENCE; echo once >> runs" } };
     if (scenario?.startsWith("nested-")) return nested("publish_assignment", task);
     if (scenario?.startsWith("after-")) return { type: "toolCall" as const, id: "first", name: "publish_assignment", arguments: task };
     if (scenario === "grep-miss") return { type: "toolCall" as const, id: "grep", name: "bash", arguments: { command: "grep -q absent /dev/null" } };
@@ -90,6 +131,10 @@ async function answer(context: TranscriptContext, options?: SimpleStreamOptions)
   if (scenario?.startsWith("history-")) {
     assert.deepEqual(data.owner, ["Offer choices", "Choose A", "Act on that choice"].slice(0, data.owner.length));
     if (data.owner.length === 3) assert.deepEqual(data.precedingReplies, [null, `A: ${meaning}`, "Noted."]);
+  } else if (scenario === "after-queued" && data.draft === "SECOND-ANSWER") {
+    assert.deepEqual(data.owner, ["Replace without aliases", "Status please"]);
+    assert.deepEqual(data.precedingReplies, [null, null], "A message typed during review followed no reply the owner had seen");
+    assert.deepEqual(data.publications, []);
   } else assert.equal(data.owner.at(-1), "Replace without aliases");
   if (scenario === "nested-success" && data.kind === "reply") {
     assert.equal(data.publications.length, 1);
@@ -108,25 +153,30 @@ async function answer(context: TranscriptContext, options?: SimpleStreamOptions)
   }
   if (scenario === "generated") assert.deepEqual(data.owner, ["Replace without aliases"]);
   if (scenario === "project" && role === "compliance") assert.match(data.rules, /PROJECT-POLICY/);
+  assert.doesNotMatch(JSON.stringify(data), /LOCAL-EVIDENCE/);
   appendFileSync("calls", `${role}\n`);
   if (scenario === "slow" && role === "intent") await wait(1600);
   if (role === "revision") {
     assert.deepEqual(data.findings, ["CHANGE: remove alias", "CHANGE: supply command"]);
-    if (data.kind === "assignment") {
-      if (scenario === "task-header") return data.draft.replace("existing", "other").replace(wrong, aligned);
-      if (scenario === "task-unresolved") return data.draft;
-      return data.draft.replace(wrong, aligned);
-    }
-    return scenario === "unresolved" ? wrong : aligned;
+    assert.equal(data.kind, "assignment", "A fresh transcript cannot revise the manager reply");
+    if (scenario === "task-header") return data.draft.replace("existing", "other").replace(wrong, aligned);
+    if (scenario === "task-unresolved") return data.draft;
+    return data.draft.replace(wrong, aligned);
   }
   // Neither critic can finish until both have actually started
   if (!release) await new Promise<void>(resolve => { release = resolve; });
   else { release(); release = undefined; }
   await wait(60);
-  if (scenario?.startsWith("history-") || scenario?.startsWith("file-") || scenario === "grep-miss") return "PASS";
+  if (scenario === "after-queued" && data.draft === wrong) {
+    // Wait for input through Pi, not a guessed delay in the terminal driver
+    writeFileSync("reviewing", "");
+    while (!queued) await wait(20);
+  }
+  if (scenario?.startsWith("history-") || scenario?.startsWith("file-") || scenario === "grep-miss" || data.draft === "SECOND-ANSWER") return "PASS";
   if (scenario === "nested-retry") return sessions.size <= 2 ? "invalid verdict" : "PASS";
   if (scenario === "malformed") return "probably OK";
-  if (scenario === "unavailable") throw new Error("provider offline");
+  if (scenario === "missing") return "MISSING: which version";
+  if (scenario === "unavailable" || (scenario === "partial" && role === "compliance")) throw new Error("provider offline");
   if (scenario === "cancelled") throw new Error("aborted");
   if (role === "intent") {
     assert.equal(data.rules, undefined);
@@ -171,7 +221,7 @@ function stream(model: Model<any>, context: TranscriptContext, options?: SimpleS
   }).catch(error => {
     output.stopReason = error.message === "aborted" ? "aborted" : "error";
     output.errorMessage = error.message;
-    if (!["provider offline", "aborted", "fixture provider failed"].includes(error.message)) appendFileSync("errors", `${error.stack}\n`);
+    if (!["provider offline", "aborted", "fixture provider failed", "fixture 503"].includes(error.message)) appendFileSync("errors", `${error.stack}\n`);
     events.push({ type: "error", reason: output.stopReason, error: output });
     events.end();
   });
@@ -180,6 +230,9 @@ function stream(model: Model<any>, context: TranscriptContext, options?: SimpleS
 
 export default function (pi: ExtensionAPI) {
   let sent = false;
+  pi.on("input", event => {
+    if (event.source === "interactive" && event.text === "Status please") queued = true;
+  });
   pi.on("turn_end", () => {
     if (process.env.SCENARIO !== "generated" || sent) return;
     sent = true;

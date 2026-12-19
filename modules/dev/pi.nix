@@ -1247,13 +1247,34 @@ in
               if test -f errors; then cat errors; exit 1; fi
             }
             wrap=()
-            run correction
-            grep -Fx 'Replace directly. Review: codium --diff before after' reply
-            test "$(wc -l < calls)" = 5
-            test "$(grep -cx revision calls)" = 1
-            jq -es '[.[] | select(.type == "usage" and .kind == "manager-review")] | map(.note), (map(.usage.totalTokens) | add == 35)' \
-              "$PI_CODING_AGENT_DIR"/sessions/*/*.jsonl
-            run aligned
+            # No third reviewer or second vote, even when the manager rejects a suggestion
+            for scenario in unresolved correction missing partial malformed unavailable cancelled revision-tool revision-retry; do
+              session="$HOME/$scenario.jsonl"
+              run "$scenario" --session "$session"
+              test "$(wc -l < calls)" = 3
+              for role in intent compliance manager; do test "$(grep -cx "$role" calls)" = 1; done
+              if grep -Eq 'DRAFT-ONLY|CHANGE: remove alias' reply "$session"; then exit 1; fi
+              jq -rs '[.[] | select(.message.role == "assistant")][-1].message.content[].text' "$session" | cmp - reply
+              case "$scenario" in
+                unresolved)
+                  grep -Fx 'Manager decision: no command needed.' reply
+                  grep -Fx 'Verified task publications: none.' reply
+                  test "$(cat runs)" = once ;;
+                revision-retry)
+                  grep -F 'fixture 503' "$session"
+                  grep -Fx 'Replace directly. Review: codium --diff before after' reply ;;
+                revision-tool)
+                  grep -F 'Manager response incomplete' reply
+                  test ! -e repeated ;;
+                *) grep -Fx 'Replace directly. Review: codium --diff before after' reply ;;
+              esac
+              case "$scenario" in
+                partial|malformed|unavailable|cancelled) grep -F 'Manager advice incomplete' reply ;;
+              esac
+            done
+            jq -es '[.[] | select(.type == "usage" and .kind == "manager-review")] | map(.note), (map(.usage.totalTokens) | add == 14)' \
+              "$HOME/correction.jsonl"
+            run aligned --session "$HOME/correction.jsonl"
             if grep -Fq 'Verified task publications:' reply; then exit 1; fi
             grep -Fx 'Replace directly. Review: codium --diff before after' reply
             test "$(wc -l < calls)" = 2
@@ -1261,7 +1282,7 @@ in
             for scenario in choice-yes choice-no choice-cancel generated project; do
               run "$scenario"
               grep -Fx 'Replace directly. Review: codium --diff before after' reply
-              if [ "$scenario" = generated ]; then test "$(wc -l < calls)" = 10; fi
+              if [ "$scenario" = generated ]; then test "$(wc -l < calls)" = 6; fi
             done
             # The same label can select opposite options. Both critics need the meaning, even after a continuation
             for meaning in implement refuse; do
@@ -1276,11 +1297,6 @@ in
               done
               unset prompt
               grep -Fx 'Replace directly. Review: codium --diff before after' reply
-            done
-            for problem in unresolved malformed unavailable cancelled; do
-              run "$problem"
-              grep -q '^Manager reply withheld:' reply
-              ! grep -q DRAFT-ONLY reply || exit 1
             done
             # The task path is read-only. Only a complete, checked replacement may change the old file
             mkdir -p "$TMPDIR/tasks/b1" instructions
@@ -1334,10 +1350,45 @@ in
               test ! -e "$TMPDIR/tasks/b1/nested.md"
               test ! -e "$TMPDIR/tasks/direct.md"
             done
+            # Queue real input while the critics are holding the first reply after publication
+            session="$HOME/queued.jsonl"
+            rm -f calls errors reviewing
+            printf -v terminalCommand '%q ' "''${wrap[@]}" pi --offline --provider review-test --model fixture \
+              --extension ${../../workers/test-manager-review.ts} --extension ${../../workers/manager-review.ts} \
+              --tools publish_assignment --session "$session" --append-system-prompt 'Supply a codium command' 'Replace without aliases'
+            (for i in {1..200}; do test ! -e reviewing || break; sleep .1; done
+             printf 'Status please\r'
+             for i in {1..200}; do test ! -s errors && ! grep -qs 'SECOND-ANSWER' "$session" || break; sleep .1; done
+             sleep .5; printf '\004') | TERM=xterm-256color SCENARIO=after-queued SHELL=${pkgs.bash}/bin/bash \
+              timeout 50 script -qec "stty cols 160 rows 35; $terminalCommand" queued-terminal > /dev/null
+            if test -f errors; then cat errors; exit 1; fi
+            digest=$(sha256sum < "$TMPDIR/tasks/b1/queued.md" | cut -d ' ' -f1)
+            test "$TMPDIR/tasks/b1/queued.md" -ef "$TMPDIR/tasks/b1/.queued.review.$digest"
+            receipt="Verified task publications: b1/queued.md ($digest)."
+            grep -Fq 'Replace directly. Review: codium --diff before after' queued-terminal
+            grep -F "$receipt" queued-terminal >/dev/null
+            echo "$receipt"
+            grep -Fq SECOND-ANSWER queued-terminal
+            if grep -Fq DRAFT-ONLY queued-terminal "$session"; then exit 1; fi
+            jq -es --arg receipt "$receipt" '
+              ([.[] | select(.customType == "manager-publication")] | length == 1) and
+              ([.[] | .message | select(.role == "user") | .managerSource] == ["interactive", "interactive"]) and
+              ([.[] | .message | select(.role == "assistant") | .content[] | select(.type == "text") | .text] ==
+                [("Replace directly. Review: codium --diff before after\n\n" + $receipt), "SECOND-ANSWER"])' "$session"
+            test "$(grep -cx manager calls)" = 1
+            test "$(grep -cx intent calls)" = 3
+            test "$(grep -cx compliance calls)" = 3
             run nested-success --session "$HOME/nested-retry.jsonl" --tools codemode,publish_assignment
             test "$(wc -l < calls)" = 4
             digest=$(sha256sum < "$TMPDIR/tasks/b1/nested.md" | cut -d ' ' -f1)
             grep -Fx "Verified task publications: b1/nested.md ($digest)." reply
+            run after-advice --session "$HOME/after-advice.jsonl" --tools publish_assignment
+            test "$(wc -l < calls)" = 5
+            test "$(grep -cx manager calls)" = 1
+            test "$(grep -c 'Verified task publications:' reply)" = 1
+            grep -Fx "Verified task publications: b1/nested.md ($digest)." reply
+            grep -Fx 'Replace directly. Review: codium --diff before after' reply
+            jq -es '[.[] | select(.customType == "manager-publication")] | length == 1' "$HOME/after-advice.jsonl"
             # The same bytes must still be reported when a later operation or the final model response fails
             for scenario in after-question after-error after-refusal; do
               session="$HOME/$scenario.jsonl"
