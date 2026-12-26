@@ -1,4 +1,4 @@
-# The task that passes the launcher's check must be the one that both critics accepted
+# The task that passes the launcher's check must be the one that the manager published
 import hashlib
 import os
 import runpy

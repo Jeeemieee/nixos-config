@@ -1235,7 +1235,7 @@ in
               rm -f calls errors
               local rc=0
               SCENARIO=$1 timeout 30 "''${wrap[@]}" pi --offline --provider review-test --model fixture "''${@:2}" \
-                --extension ${../../workers/test-manager-review.ts} --extension ${../../workers/manager-review.ts} \
+                --extension ${../../workers/test-manager-review.ts} --extension "''${review:-${../../workers/manager-review.ts}}" \
                 --append-system-prompt 'Supply a codium command' -p "''${prompt:-Replace without aliases}" > reply 2> stderr || rc=$?
               cat reply stderr
               if [ "$1" = after-error ]; then
@@ -1305,7 +1305,7 @@ in
               bwrap --unshare-all --unshare-user --disable-userns --ro-bind /nix/store /nix/store --proc /proc --dev /dev
               --bind "$HOME" "$HOME" --bind "$PWD" "$PWD" --ro-bind "$TMPDIR/tasks" "$PWD/instructions"
               --tmpfs /tmp --chdir "$PWD" --)
-            # Pi reports a truncated call without executing it. Only an ordinary write may retry in this request
+            # Pi reports a truncated call without executing it. The complete call may follow in the same request
             for scenario in length-write length-publish; do
               session="$HOME/$scenario.jsonl"
               rm -f outcome
@@ -1313,22 +1313,32 @@ in
               jq -es '[.[] | .message | select(.role == "toolResult")] | length == 2 and
                 .[0].isError and (.[0].content[0].text | contains("output token limit"))' "$session"
               jq -rs '[.[] | select(.message.role == "assistant")][-1].message.content[].text' "$session" | cmp - reply
-              grep -Fx 'Verified task publications: none.' reply
               if grep -Eq 'DRAFT-ONLY|start it now' reply "$session"; then exit 1; fi
               test ! -e cut.md
-              test -z "$(ls -A "$TMPDIR/tasks/b1")"
+              grep -Fx 'Replace directly. Review: codium --diff before after' reply
               if [ "$scenario" = length-write ]; then
+                grep -Fx 'Verified task publications: none.' reply
+                test -z "$(ls -A "$TMPDIR/tasks/b1")"
                 test "$(cat retry.md)" = retry
                 test "$(wc -l < calls)" = 2
-                grep -Fx 'Replace directly. Review: codium --diff before after' reply
               else
-                test ! -e calls
-                jq -e '.isError and (.content[0].text | contains("Assignment publication failed"))' outcome
-                grep -q '^Manager reply withheld: Assignment publication failed:' reply
+                test "$(wc -l < calls)" = 4
+                digest=$(sha256sum < "$TMPDIR/tasks/b1/nested.md" | cut -d ' ' -f1)
+                grep -Fx "Verified task publications: b1/nested.md ($digest)." reply
+                if grep -Fq 'Failed task publications' reply; then exit 1; fi
+                rm "$TMPDIR/tasks/b1/nested.md" "$TMPDIR"/tasks/b1/.nested.review.*
               fi
             done
-            # Ordinary tool use never implies a publication. A real nested refusal still blocks a direct retry
-            for scenario in file-write file-shell file-local grep-miss nested-retry; do
+            # An invalid critic response to a nested call is a warning. The manager's direct call then publishes
+            rm -f outcome
+            run nested-retry --session "$HOME/nested-retry.jsonl" --tools codemode,publish_assignment
+            test "$(wc -l < calls)" = 4
+            jq -es '.[0].content | tostring | contains("Not published yet") and contains("Manager advice incomplete")' outcome
+            digest=$(sha256sum < "$TMPDIR/tasks/b1/nested.md" | cut -d ' ' -f1)
+            grep -Fx "Verified task publications: b1/nested.md ($digest)." reply
+            rm "$TMPDIR/tasks/b1/nested.md" "$TMPDIR"/tasks/b1/.nested.review.*
+            # Ordinary tool use never implies a publication
+            for scenario in file-write file-shell file-local grep-miss; do
               session="$HOME/$scenario.jsonl"
               rm -f outcome
               run "$scenario" --session "$session" --tools codemode,publish_assignment,write,bash
@@ -1341,15 +1351,103 @@ in
               else
                 jq -e '.isError' outcome >/dev/null
               fi
-              if [ "$scenario" = nested-retry ]; then
-                grep -q '^Manager reply withheld: Assignment' reply
-                if grep -Fq 'start it now' reply "$session"; then exit 1; fi
-              elif [ "$scenario" = grep-miss ]; then
+              if [ "$scenario" = grep-miss ]; then
                 grep -Fx 'No match.' reply
               fi
               test ! -e "$TMPDIR/tasks/b1/nested.md"
               test ! -e "$TMPDIR/tasks/direct.md"
             done
+            # The fixture's manager checks what it receives before each step. Here the bytes, receipts, replies and calls count
+            publication() { # <scenario> <expected calls> <published names> <refused name>
+              local session="$HOME/$1.jsonl" receipts="" name digest
+              run "$1" --session "$session" --tools bash,codemode,publish_assignment "''${@:5}"
+              test "$(wc -l < calls)" = "$2"
+              grep -Fx 'Replace directly. Review: codium --diff before after' reply
+              jq -rs '[.[] | select(.message.role == "assistant")][-1].message.content[].text' "$session" | cmp - reply
+              for name in $3; do
+                digest=$(sha256sum < "$TMPDIR/tasks/b1/$name.md" | cut -d ' ' -f1)
+                test "$TMPDIR/tasks/b1/$name.md" -ef "$TMPDIR/tasks/b1/.$name.review.$digest"
+                receipts+="''${receipts:+, }b1/$name.md ($digest)"
+              done
+              grep -Fx "Verified task publications: ''${receipts:-none}." reply
+              if [ -n "$4" ]; then
+                grep -Fx -- "- b1/$4.md: read the current task and supply its SHA-256 before replacing it" reply
+                test "$(grep -c '^- ' reply)" = 1
+              elif grep -Fq 'Failed task publications' reply; then exit 1; fi
+            }
+            judged='Keep the legacy alias. Review: codium --diff before after'
+            expectTask() { printf 'branch: b1\nname: %s\nrole: implementer\ntest: existing\n\n%s' "$1" "$2" | cmp - "$TMPDIR/tasks/b1/$1.md"; }
+            for name in second guarded old; do echo protected > "$TMPDIR/tasks/b1/$name.md"; done
+            # One refusal among independent tasks stops neither the others nor the answer
+            publication publish-independent 8 'first third' second
+            test "$(cat "$TMPDIR/tasks/b1/second.md")" = protected
+            # The manager reads both critics' advice before it acts, then its own decision is final
+            publication publish-feedback 5 judged ""
+            test "$(sed -n 3p calls)" = acted
+            expectTask judged "$judged"
+            publication publish-twice 4 twin ""
+            expectTask twin "$judged"
+            publication publish-nested 4 "" guarded
+            test "$(cat "$TMPDIR/tasks/b1/guarded.md")" = protected
+            # A script that keeps the advice to itself never opens the way to a publication
+            publication publish-hidden 6 hidden ""
+            expectTask hidden "$judged"
+            test ! -e "$TMPDIR/tasks/b1/open.md"
+            publication publish-script 4 script ""
+            expectTask script "$judged"
+            publication publish-retry 4 old ""
+            expectTask old "$judged"
+            publication publish-replace 8 twice twice
+            expectTask twice "$judged"
+            # Advice never counts for another name, test, role or branch, or after the owner's next message
+            publication publish-changed 12 own ""
+            expectTask own "$judged"
+            test ! -e "$TMPDIR/tasks/b1/other.md"
+            test ! -e "$TMPDIR/tasks/b2"
+            publication publish-owner 8 asked "" 'Replace without aliases'
+            expectTask asked "$judged"
+            # An extension's message is not the owner's
+            publication publish-generated 4 generated ""
+            expectTask generated "$judged"
+            # The owner's input is, from any source, also when it is queued while the critics hold
+            session="$HOME/publish-steer.jsonl"
+            rm -f calls errors reviewing release events
+            (printf '%s\n' '{"id":"first","type":"prompt","message":"Replace without aliases"}'
+             for i in {1..200}; do test ! -e reviewing || break; sleep .1; done
+             printf '%s\n' '{"id":"second","type":"steer","message":"Status please"}'
+             for i in {1..200}; do ! jq -e 'select(.type == "response" and .id == "second")' events > /dev/null 2>&1 || break; sleep .1; done
+             touch release
+             for i in {1..200}; do test ! -s errors && ! grep -qs '"type":"agent_settled"' events || break; sleep .1; done) |
+              SCENARIO=publish-steer timeout 60 "''${wrap[@]}" pi --offline --provider review-test --model fixture --mode rpc --session "$session" \
+              --tools publish_assignment --extension ${../../workers/test-manager-review.ts} --extension ${../../workers/manager-review.ts} \
+              --append-system-prompt 'Supply a codium command' > events
+            if test -f errors; then cat errors; exit 1; fi
+            test "$(wc -l < calls)" = 6
+            expectTask steered "$judged"
+            jq -es '[.[] | .message | select(.role == "user") | .managerSource] == ["rpc", "rpc"]' "$session"
+            # A session start clears the advice and the open calls of the session before
+            cat > session-review.ts <<'EOF'
+            import review from "${../../workers/manager-review.ts}";
+            const handlers: Record<string, unknown> = {};
+            Object.assign(globalThis, { handlers });
+            export default (pi: any) => review(new Proxy(pi, { get: (target, key) => key !== "on" ? target[key]
+              : (name: string, handler: unknown) => { handlers[name] = handler; return target.on(name, handler); } }));
+            EOF
+            review=$PWD/session-review.ts
+            run publish-session --session "$HOME/publish-session.jsonl" --tools publish_assignment
+            unset review
+            test "$(wc -l < calls)" = 6
+            expectTask session "$judged"
+            digest=$(sha256sum < "$TMPDIR/tasks/b1/session.md" | cut -d ' ' -f1)
+            grep -Fx "Verified task publications: b1/session.md ($digest)." reply
+            # A confirmed task settles only its own failures. A call without a name stays listed
+            test "$(grep -c '^- ' reply)" = 1
+            grep -q '^- unidentified task: Tool call "publish_assignment" was not executed' reply
+            publication publish-missing 4 undecided ""
+            publication publish-offline 4 offline ""
+            jq -es 'any(.[]; .customType == "manager-review-failed" and .data.kind == "assignment")' "$HOME/publish-offline.jsonl"
+            publication publish-body 4 late ""
+            expectTask late "$judged"
             # Queue real input while the critics are holding the first reply after publication
             session="$HOME/queued.jsonl"
             rm -f calls errors reviewing
@@ -1407,9 +1505,9 @@ in
               if [ "$scenario" = after-error ]; then visible=stderr; fi
               for output in saved "$visible"; do
                 grep -Fx "Verified task publications: b1/nested.md ($digest)." "$output"
-                if [ "$scenario" = after-refusal ]; then grep -F 'reserved branch' "$output"; fi
-                # A failed questionnaire is noted for the critics, never a reason to withhold the reply
-                if [ "$scenario" = after-question ]; then grep -Fx 'Replace directly. Review: codium --diff before after' "$output"; fi
+                if [ "$scenario" = after-refusal ]; then grep -Fx -- '- knowledge/nested.md: reserved branch or invalid worker role' "$output"; fi
+                # Neither a failed questionnaire nor a refused publication is a reason to withhold the reply
+                if [ "$scenario" != after-error ]; then grep -Fx 'Replace directly. Review: codium --diff before after' "$output"; fi
                 if grep -Fq 'start it now' "$output"; then exit 1; fi
               done
             done
@@ -1417,24 +1515,31 @@ in
               rm -f outcome
               if [ "$task" = task-existing ]; then echo protected > "$TMPDIR/tasks/b1/item.md"; fi
               run "$task" --session "$HOME/$task.jsonl"
-              if [ "$task" = task-new ]; then
-                jq -e '.isError == false' outcome
-                printf 'branch: b1\nname: item\nrole: implementer\ntest: existing\n\nReplace directly. Review: codium --diff before after' > expected
-              else
-                jq -e '.isError == true' outcome
-                grep -q '^Manager reply withheld: Assignment' reply
-                if grep -Fq 'start it now' reply; then exit 1; fi
-                if [ "$task" = task-header ]; then
-                  jq -e '.content[0].text | contains("selectors")' outcome
-                  test ! -e "$TMPDIR/tasks/b1/fresh.md"
-                  # A new owner request may recover, unlike an automatic retry of a refused publication
-                  rm outcome
-                  run task-new --session "$HOME/$task.jsonl"
+              grep -Fx 'Replace directly. Review: codium --diff before after' reply
+              case "$task" in
+                task-new)
                   jq -e '.isError == false' outcome
-                  grep -Fx 'Replace directly. Review: codium --diff before after' reply
-                fi
-                if [ "$task" = task-existing ]; then echo protected > expected; fi
-              fi
+                  printf 'branch: b1\nname: item\nrole: implementer\ntest: existing\n\nReplace directly. Review: codium --diff before after' > expected ;;
+                task-header)
+                  # A changed selector is a new draft with its own advice
+                  test "$(wc -l < calls)" = 6
+                  sed 's/^name: item$/name: fresh/; s/^test: existing$/test: other/' expected | cmp - "$TMPDIR/tasks/b1/fresh.md" ;;
+                task-unresolved)
+                  # The manager may reject every suggestion
+                  test "$(wc -l < calls)" = 4
+                  expectTask kept 'DRAFT-ONLY keep the legacy alias' ;;
+                *)
+                  # A false claim is corrected, and the refusal is reported beside the answer
+                  jq -es '.[-1].isError == true' outcome
+                  grep -Fx 'Verified task publications: none.' reply
+                  if grep -Fq 'start it now' reply; then exit 1; fi
+                  if [ "$task" = task-path ]; then
+                    grep -Fx -- '- ../item.md: invalid branch or worker name' reply
+                  else
+                    grep -Fx -- '- b1/item.md: read the current task and supply its SHA-256 before replacing it' reply
+                    echo protected > expected
+                  fi ;;
+              esac
               cmp expected "$TMPDIR/tasks/b1/item.md"
               test ! -e "$TMPDIR/tasks/direct.md"
               if [ "$task" = task-new ]; then

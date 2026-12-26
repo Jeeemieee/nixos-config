@@ -47,7 +47,7 @@ def contract(
 def publish(
     root: Annotated[int, "Pinned instructions folder"],
     draft: Annotated[str, "Manager's original task"],
-    content: Annotated[str, "Task accepted by both critics"],
+    content: Annotated[str, "Manager's final task"],
     previous: Annotated[str | None, "Expected digest when replacing a different task"] = None,
 ):
     _contract_ = contract(draft)
