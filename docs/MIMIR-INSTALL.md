@@ -18,12 +18,12 @@ If a step of part A fails, nothing is lost: the disk is empty, and the step or t
 - You know the **login password** whose hash is in `secrets/shared.yaml` (`user_password_hash`). It is the only way into the new system: root has no password. If you are not sure of it, set a new one in step A3.
 - You have a **disk passphrase** in mind and stored in Bitwarden. It is typed at every boot.
 - The laptop is on mains power and on the home Wi-Fi.
-- Both repositories are clean: `git status` shows nothing in `~/repos/nixos-config` and in `~/repos/nixos-secrets`.
+- Both repositories are clean: `git status` shows nothing in `~/projects/tools/nixos/nixos-config` and in `~/projects/tools/nixos/nixos-secrets`.
 
 In **every** terminal of part A, first:
 
 ```bash
-alias config="nix --extra-experimental-features 'nix-command flakes' run path:$HOME/repos/nixos-config#config --"
+alias config="nix --extra-experimental-features 'nix-command flakes' run path:$HOME/projects/tools/nixos/nixos-config#config --"
 ```
 
 ## Part A. On Ubuntu
@@ -47,7 +47,7 @@ sudo setfacl -m u:$USER:rw /dev/disk/by-id/usb-Samsung_SSD_990_EVO_Plus_01234567
 ```
 
 ```bash
-cd ~/repos/nixos-config
+cd ~/projects/tools/nixos/nixos-config
 ```
 
 ```bash
@@ -66,13 +66,13 @@ It asks for the disk passphrase twice, creates the layout, and ends with **this 
 
 ### A3. Enrol the laptop's key (host terminal)
 
-1. In `~/repos/nixos-secrets/.sops.yaml`:
+1. In `~/projects/tools/nixos/nixos-secrets/.sops.yaml`:
    - under `keys:`, add a line `  - &mimir <the key from A2>`;
    - in the rule of `secrets/shared.yaml` and in the rule of `secrets/mimir.yaml`, add a line `          - *mimir` below `- *recovery`.
 2. Open the tools:
 
 ```bash
-cd ~/repos/nixos-config
+cd ~/projects/tools/nixos/nixos-config
 ```
 
 ```bash
@@ -80,7 +80,7 @@ nix --extra-experimental-features 'nix-command flakes' develop "path:$PWD"
 ```
 
 ```bash
-cd ~/repos/nixos-secrets
+cd ~/projects/tools/nixos/nixos-secrets
 ```
 
 3. Re-encrypt both files for the new key. Each asks for the admin key's passphrase (Bitwarden) and then `y`:
@@ -101,11 +101,11 @@ exit
 ```
 
 ```bash
-alias config="nix --extra-experimental-features 'nix-command flakes' run path:$HOME/repos/nixos-config#config --"
+alias config="nix --extra-experimental-features 'nix-command flakes' run path:$HOME/projects/tools/nixos/nixos-config#config --"
 ```
 
 ```bash
-cd ~/repos/nixos-secrets
+cd ~/projects/tools/nixos/nixos-secrets
 ```
 
 ```bash
@@ -119,7 +119,7 @@ git push
 6. Take the new secrets into the configuration; the commit asks for `yes` because `flake.lock` is protected, and runs the checks that depend on the secrets (some minutes):
 
 ```bash
-cd ~/repos/nixos-config
+cd ~/projects/tools/nixos/nixos-config
 ```
 
 ```bash
@@ -208,11 +208,11 @@ sudo mount -o ro,noload UUID=006b41e5-c321-4698-b56c-74e7fe0b511e /mnt/ubuntu
 ```
 
 ```bash
-mkdir -p ~/repos ~/.config/sops/age
+mkdir -p ~/projects/tools/nixos ~/.config/sops/age
 ```
 
 ```bash
-cp -a /mnt/ubuntu/home/jeeemieee/repos/nixos-config /mnt/ubuntu/home/jeeemieee/repos/nixos-secrets ~/repos/
+cp -a /mnt/ubuntu/home/jeeemieee/projects/tools/nixos/nixos-config /mnt/ubuntu/home/jeeemieee/projects/tools/nixos/nixos-secrets ~/projects/tools/nixos/
 ```
 
 ```bash
@@ -230,14 +230,14 @@ sudo umount /mnt/ubuntu
 4. **The configuration's own tools** are installed: `config check`, `config commit`, `config switch`. Nothing has to be switched now, since the installed system is the last commit. The first `config check` on this machine builds every check once, the numerical libraries for the graphics card among them: start it when the laptop can run by itself for an hour or more, before the first change.
 
 ```bash
-cd ~/repos/nixos-config
+cd ~/projects/tools/nixos/nixos-config
 ```
 
 ```bash
 config check
 ```
 
-5. **pi:** in `~/repos/nixos-config`, start it with the archive readable and the protected files open, log in once with `/login`, and give it the handoff:
+5. **pi:** in `~/projects/tools/nixos/nixos-config`, start it with the archive readable and the protected files open, log in once with `/login`, and give it the handoff:
 
 ```bash
 pi --unlock --allow-ro ~/nixos-migration-archive

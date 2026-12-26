@@ -41,8 +41,8 @@ Removing a recipient does not revoke old ciphertext or already-decrypted values;
 sops' own passphrase prompt goes through gpg-agent (a desktop pop-up, unreliable in terminals). The dev shell of this repository therefore sets `SOPS_AGE_KEY_CMD` to `age --decrypt ~/.config/sops/age/admin.age`, so age asks for the passphrase in the terminal, and provides `mkpasswd` for password hashes:
 
 ```bash
-cd ~/repos/nixos-secrets
-nix --extra-experimental-features 'nix-command flakes' develop "path:$HOME/repos/nixos-config" --command sops edit secrets/shared.yaml
+cd ~/projects/tools/nixos/nixos-secrets
+nix --extra-experimental-features 'nix-command flakes' develop "path:$HOME/projects/tools/nixos/nixos-config" --command sops edit secrets/shared.yaml
 ```
 
 Run it as this one command: `sops` exists only inside the dev shell, and in an interactive `nix develop` it was missing again after a change of folder. The editor is `$EDITOR`, or Vim without one: `i` to type, then `Esc` and `:wq` to save. Then commit and push nixos-secrets and update the pin here with `nix flake update nixos-secrets`.
@@ -55,7 +55,7 @@ sops decrypt --extract '["wifi_env"]' secrets/shared.yaml | sed -E "s/^([A-Z_]+)
 
 ## Validation
 
-From `~/repos/nixos-config`:
+From `~/projects/tools/nixos/nixos-config`:
 
 ```bash
 nix --extra-experimental-features 'nix-command flakes' flake check "path:$PWD"

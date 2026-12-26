@@ -19,8 +19,8 @@ nixCommand() { nix --extra-experimental-features 'nix-command flakes' "$@"; }
 ## Step 1. Which repository this is; the command only works in the ones it has a list of protected files for
 root=$(git rev-parse --show-toplevel 2> /dev/null) || die "this is not a git repository"
 name=$(basename "$root")
-if [ "$root" != "$HOME/repos/$name" ] || ! jq -e --arg name "$name" 'has($name)' "$PROTECTED" > /dev/null; then
-  die "$root is not one of the repositories this command keeps: $(jq -r '[keys[] | "~/repos/" + .] | join(", ")' "$PROTECTED")"
+if [ "$root" != "$HOME/projects/tools/nixos/$name" ] || ! jq -e --arg name "$name" 'has($name)' "$PROTECTED" > /dev/null; then
+  die "$root is not one of the repositories this command keeps: $(jq -r '[keys[] | "~/projects/tools/nixos/" + .] | join(", ")' "$PROTECTED")"
 fi
 cd "$root"
 # Where a passed check is recorded: a hidden folder of the home, which no pi sandbox sees

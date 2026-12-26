@@ -2,7 +2,7 @@
 #
 # What it is    The shared list of files and folders that an agent must not change without --unlock
 # Who uses it   The pi launcher and the config command, with paths relative to each repository
-# A caller adds A repository name below ~/repos and checks its paths against the matching list
+# A caller adds A repository name below ~/projects/tools/nixos and checks its paths against the matching list
 # Protected     Yes: changing this list would change which safeguards apply (docs/UPKEEP.md)
 {
   ## Part 1. Public system configuration

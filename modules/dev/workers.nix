@@ -1328,7 +1328,7 @@ in
                 name = "plain-shell";
                 command = "${pkgs.bash}/bin/bash";
               })
-              # A launcher for which the repository ~/repos/guarded has a protected folder
+              # A launcher for which the repository ~/projects/tools/nixos/guarded has a protected folder
               (topLevel.flake.lib.mkSandbox pkgs {
                 name = "worker-shell-guarded";
                 command = "${pkgs.bash}/bin/bash";

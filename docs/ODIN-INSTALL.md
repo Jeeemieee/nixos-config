@@ -71,11 +71,11 @@ Run the focused checks and commit the prepared public configuration before using
 
 ## Part B. Install NixOS into the whole disk
 
-Use the same isolated installer described in [INSTALL.md](INSTALL.md). The examples assume the checkout is `~/repos/nixos-config`:
+Use the same isolated installer described in [INSTALL.md](INSTALL.md). The examples assume the checkout is `~/projects/tools/nixos/nixos-config`:
 
 ```bash
-alias config="nix --extra-experimental-features 'nix-command flakes' run path:$HOME/repos/nixos-config#config --"
-cd ~/repos/nixos-config
+alias config="nix --extra-experimental-features 'nix-command flakes' run path:$HOME/projects/tools/nixos/nixos-config#config --"
+cd ~/projects/tools/nixos/nixos-config
 ```
 
 ### B1. Disconnect other disks
@@ -132,9 +132,9 @@ On the host, in `nixos-secrets`:
 3. Re-encrypt both files:
 
 ```bash
-cd ~/repos/nixos-config
+cd ~/projects/tools/nixos/nixos-config
 nix --extra-experimental-features 'nix-command flakes' develop "path:$PWD"
-cd ~/repos/nixos-secrets
+cd ~/projects/tools/nixos/nixos-secrets
 sops updatekeys secrets/shared.yaml
 sops updatekeys secrets/odin.yaml
 ```
@@ -149,7 +149,7 @@ No private machine key leaves the encrypted target disk.
 On the host:
 
 ```bash
-cd ~/repos/nixos-config
+cd ~/projects/tools/nixos/nixos-config
 config install system odin
 ```
 

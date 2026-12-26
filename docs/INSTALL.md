@@ -21,13 +21,13 @@ alias install-nixos="nix --extra-experimental-features 'nix-command flakes' run 
 3. **Enroll the key, on the host**, in the nixos-secrets checkout: add the public key under `keys` in `.sops.yaml` and to the rules of `secrets/shared.yaml` and `secrets/<host>.yaml`, then re-encrypt, publish, and update the pin:
 
    ```bash
-   cd ~/repos/nixos-config && nix --extra-experimental-features 'nix-command flakes' develop "path:$PWD"
-   cd ~/repos/nixos-secrets
+   cd ~/projects/tools/nixos/nixos-config && nix --extra-experimental-features 'nix-command flakes' develop "path:$PWD"
+   cd ~/projects/tools/nixos/nixos-secrets
    sops updatekeys secrets/shared.yaml
    sops updatekeys secrets/mimir.yaml
    git add -A && git commit -m "Enroll mimir" && git push
    exit
-   cd ~/repos/nixos-config && nix --extra-experimental-features 'nix-command flakes' flake update nixos-secrets --flake "path:$PWD"
+   cd ~/projects/tools/nixos/nixos-config && nix --extra-experimental-features 'nix-command flakes' flake update nixos-secrets --flake "path:$PWD"
    ```
 4. **Build, on the host:** `install-nixos system mimir`. It builds the host's system and hands its path to the running installer.
 5. **Install, in the installer:** `install-system`. It first decrypts every secret of the built system with the machine's key and refuses to install if one fails, because the login password is decrypted at the first boot and the account would have no password. Then it copies the system from the host's store to the target with `nix copy`, and installs the boot files. In the dry run this took two and a half minutes for 33.6 GiB, which compress to 19 GiB on disk, and Nix stayed below 100 MiB of memory.

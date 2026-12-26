@@ -34,7 +34,7 @@ in
 
       # Name the hooks in protected Git settings that a pi sandbox can read but cannot change
       programs.git.includes = map (repository: {
-        condition = "gitdir:~/repos/${repository}/";
+        condition = "gitdir:~/projects/tools/nixos/${repository}/";
         contents.core.hooksPath = "${hooksFor pkgs tool}";
       }) (builtins.attrNames (import ../../config-tool/protected.nix));
     };
@@ -90,7 +90,7 @@ in
             said() { grep -q "$1" "$TMPDIR/out" || { echo "FAIL: expected the message: $1"; cat "$TMPDIR/out"; failed=1; }; }
 
             ## Step 1. A scratch nixos-config with a remote to push to
-            repo=$HOME/repos/nixos-config
+            repo=$HOME/projects/tools/nixos/nixos-config
             mkdir -p "$repo/modules/dev" "$HOME/remote"
             git init -q --bare "$HOME/remote/nixos-config.git"
             cd "$repo" && git init -q . && git remote add origin "$HOME/remote/nixos-config.git"
@@ -233,12 +233,16 @@ in
             git checkout -q main && git config --unset core.hooksPath
 
             ## Step 6. Only the kept repositories
-            mkdir -p "$HOME/repos/other" && cd "$HOME/repos/other" && git init -q .
+            mkdir -p "$HOME/projects/tools/nixos/other" && cd "$HOME/projects/tools/nixos/other" && git init -q .
             expect "another repository" "$(outcome yes $config check)" refused
             said "not one of the repositories"
+            # The place before the move is refused too, and the message names the new one
+            mkdir -p "$HOME/repos/nixos-config" && cd "$HOME/repos/nixos-config" && git init -q .
+            expect "a nixos-config in the old place" "$(outcome yes $config check)" refused
+            said "~/projects/tools/nixos/nixos-config"
 
             ## Step 7. A repository of secrets: a file that is not encrypted fails the check
-            secrets=$HOME/repos/nixos-secrets
+            secrets=$HOME/projects/tools/nixos/nixos-secrets
             mkdir -p "$secrets/secrets" && cd "$secrets" && git init -q .
             age-keygen -o "$TMPDIR/key.txt" 2> /dev/null
             echo "value: hidden" > secrets/host.yaml

@@ -99,7 +99,7 @@ let
       environment ? { },
       # Files below the home folder that Home Manager declares, as links into the Nix store
       declared ? [ ],
-      # Repositories below ~/repos with files that decide what an agent may do: { <repository> = [ <path in it> ... ]; }
+      # Repositories below ~/projects/tools/nixos with files that decide what an agent may do: { <repository> = [ <path in it> ... ]; }
       # They are read-only in the sandbox unless it is started with --unlock
       protected ? { },
       # Several agents on one machine (see docs/WORKERS.md): null, or what nixos.workers sets in hostSpec.workers.sandbox
@@ -327,14 +327,14 @@ let
         repositories=()
         names=(${pkgs.lib.escapeShellArgs (builtins.attrNames protected)})
         for repository in "''${names[@]}"; do
-          if repository=$(realpath -e -- "$HOME/repos/$repository" 2> /dev/null); then repositories+=("$repository"); fi
+          if repository=$(realpath -e -- "$HOME/projects/tools/nixos/$repository" 2> /dev/null); then repositories+=("$repository"); fi
         done
         # Sets protectedPaths to the protected paths of a repository
         protectedPathsOf() {
           protectedPaths=()
           ${pkgs.lib.concatStrings (
             pkgs.lib.mapAttrsToList (repository: paths: ''
-              if [ "$1" = "$(realpath -e -- "$HOME/repos/"${pkgs.lib.escapeShellArg repository} 2> /dev/null)" ]; then
+              if [ "$1" = "$(realpath -e -- "$HOME/projects/tools/nixos/"${pkgs.lib.escapeShellArg repository} 2> /dev/null)" ]; then
                 protectedPaths=(${pkgs.lib.escapeShellArgs paths})
               fi
             '') protected
@@ -1086,7 +1086,7 @@ in
     let
       # Nix owns pi's version; `pi update` explains that instead of installing over the store
       noSelfUpdate = pkgs.writeShellScript "pi-no-self-update" ''
-        echo "pi is managed by Nix: update it with 'nix flake update nixpkgs-pi' in ~/repos/nixos-config and rebuild" >&2
+        echo "pi is managed by Nix: update it with 'nix flake update nixpkgs-pi' in ~/projects/tools/nixos/nixos-config and rebuild" >&2
         exit 1
       '';
     in
@@ -1689,7 +1689,7 @@ in
           state() { (cd "$1" && cat guarded/file single ordinary 2> /dev/null | tr '\n' ' '; ls -A | tr '\n' ' '); }
 
           ## Step 1. A session in the repository, without --unlock: the protected files hold, an ordinary file can be changed
-          project=$HOME/repos/guarded-repo
+          project=$HOME/projects/tools/nixos/guarded-repo
           fresh "$project"
           (cd "$project" && PROJECT=$project ${sandboxedProtectedProbe}/bin/pi) > actual
           cat actual
@@ -1713,7 +1713,7 @@ in
           grep -q "unlocked for this session" message || { echo "FAIL: --unlock did not say what it unlocked"; failed=1; }
 
           ## Step 3. Control: the same folder under another name is no protected repository, and --unlock is refused there
-          other=$HOME/repos/another-repo
+          other=$HOME/projects/tools/nixos/another-repo
           fresh "$other"
           (cd "$other" && PROJECT=$other ${sandboxedProtectedProbe}/bin/pi) > actual
           expect "another repository, file-change" "$(grep -x 'file-change=.*' actual)" "file-change=accepted"
@@ -1772,11 +1772,11 @@ in
             ln -s ${pkgs.writeText "pi-sandbox-rules" "rules"} "$HOME/.pi/agent/AGENTS.md"
             failed=0
             expect() { if [ "$2" = "$3" ]; then echo "ok   $1: $2"; else echo "FAIL $1: $2 (expected $3)"; failed=1; fi; }
-            guarded=$HOME/repos/guarded-repo
+            guarded=$HOME/projects/tools/nixos/guarded-repo
             fresh() {
-              rm -rf "$HOME/repos" "$HOME/projects" "$HOME/marker"
-              mkdir -p "$guarded/guarded" "$guarded/area/work" "$HOME/repos/other-repo" "$HOME/projects/a" "$HOME/projects/b" "$HOME/projects/group/inner"
-              for repo in "$guarded" "$HOME/repos/other-repo" "$HOME/projects/a" "$HOME/projects/b" "$HOME/projects/group/inner"; do git init -q "$repo"; done
+              rm -rf "$HOME/projects" "$HOME/marker"
+              mkdir -p "$guarded/guarded" "$guarded/area/work" "$HOME/projects/tools/nixos/other-repo" "$HOME/projects/a" "$HOME/projects/b" "$HOME/projects/group/inner"
+              for repo in "$guarded" "$HOME/projects/tools/nixos/other-repo" "$HOME/projects/a" "$HOME/projects/b" "$HOME/projects/group/inner"; do git init -q "$repo"; done
               echo content > "$guarded/guarded/file" && echo content > "$guarded/single"
             }
             # run <label> <start folder> <target> <expected: refused | written | no-start> [launcher options]
@@ -1809,17 +1809,17 @@ in
 
             ## Step 2. The ways around it that the review found
             fresh
-            run "with --allow of the folder above" "$guarded" "$guarded" no-start --allow "$HOME/repos"
+            run "with --allow of the folder above" "$guarded" "$guarded" no-start --allow "$HOME/projects/tools/nixos"
             fresh
             run "with --allow of the repository itself" "$guarded" "$guarded" refused --allow "$guarded"
             fresh
-            run "started in the folder above" "$HOME/repos" "$guarded" no-start
+            run "started in the folder above" "$HOME/projects/tools/nixos" "$guarded" no-start
             fresh
-            run "in another repository with --allow of the protected one" "$HOME/repos/other-repo" "$guarded" refused --allow "$guarded"
+            run "in another repository with --allow of the protected one" "$HOME/projects/tools/nixos/other-repo" "$guarded" refused --allow "$guarded"
             fresh
-            run "in another repository with --allow-ro of the protected one" "$HOME/repos/other-repo" "$guarded" refused --allow-ro "$guarded"
+            run "in another repository with --allow-ro of the protected one" "$HOME/projects/tools/nixos/other-repo" "$guarded" refused --allow-ro "$guarded"
             fresh
-            run "with --allow of a folder inside the protected repository" "$HOME/repos/other-repo" "$guarded" no-start --allow "$guarded/area"
+            run "with --allow of a folder inside the protected repository" "$HOME/projects/tools/nixos/other-repo" "$guarded" no-start --allow "$guarded/area"
 
             ## Step 3. A folder named .git made below the repository's top does not move the project
             fresh
@@ -1845,7 +1845,7 @@ in
 
             ## Step 5. --unlock reaches a protected repository that is shared with --allow, and is refused where nothing is protected
             fresh
-            (cd "$HOME/repos/other-repo" && TARGET=$guarded MARKER=$HOME/marker ${launcher} --unlock --allow "$guarded") > actual 2> message
+            (cd "$HOME/projects/tools/nixos/other-repo" && TARGET=$guarded MARKER=$HOME/marker ${launcher} --unlock --allow "$guarded") > actual 2> message
             expect "unlocked through --allow" "$(grep -x 'protected-file=.*' actual)" "protected-file=written"
             grep -q "unlocked for this session" message || { echo "FAIL: --unlock did not say what it unlocked"; failed=1; }
             if (cd "$HOME/projects/a" && TARGET=$HOME/projects/a ${launcher} --unlock) > actual 2> message; then echo "FAIL: --unlock was accepted where nothing is protected"; failed=1; fi
@@ -2093,17 +2093,17 @@ in
         in
         pkgs.runCommand "pi-sandbox-protected-list-check" { nativeBuildInputs = [ pkgs.bubblewrap ]; } ''
           export HOME=$TMPDIR/home USER=tester
-          mkdir -p "$HOME/.pi/agent" "$HOME/repos"
+          mkdir -p "$HOME/.pi/agent" "$HOME/projects/tools/nixos"
           ln -s ${pkgs.writeText "pi-sandbox-rules" "rules"} "$HOME/.pi/agent/AGENTS.md"
           failed=0
           expect() { if [ "$2" = "$3" ]; then echo "ok   $1: $2"; else echo "FAIL $1: $2 (expected $3)"; failed=1; fi; }
           # The two repositories as this configuration has them: itself, and the pinned nixos-secrets
-          cp -r ${inputs.self} "$HOME/repos/nixos-config" && cp -r ${inputs.nixos-secrets} "$HOME/repos/nixos-secrets"
-          chmod -R u+w "$HOME/repos"
+          cp -r ${inputs.self} "$HOME/projects/tools/nixos/nixos-config" && cp -r ${inputs.nixos-secrets} "$HOME/projects/tools/nixos/nixos-secrets"
+          chmod -R u+w "$HOME/projects/tools/nixos"
 
           verify() {
             local repository=$1 ordinary=$2 paths=$3 path
-            cd "$HOME/repos/$repository"
+            cd "$HOME/projects/tools/nixos/$repository"
             # A path of the list that does not exist cannot be protected: the list would be wrong
             for path in $paths; do
               [ -e "$path" ] || { echo "FAIL: $repository has no $path, which the list names"; failed=1; }

@@ -64,11 +64,11 @@ print("emulated:", emulated, "pace:", pace)
 repository = 'git init -q -b main {0} && echo base > {0}/base && git -C {0} add . && git -C {0} commit -q -m base && git -C {0} branch b1'
 machine.succeed(
     asUser(
-        "mkdir -p ~/.config/git ~/.ssh ~/repos && echo secret > ~/.ssh/id_test && printf '[user]\\n\\tname = The User\\n\\temail = user@example.org\\n' > ~/.config/git/config && "
+        "mkdir -p ~/.config/git ~/.ssh ~/projects/tools/nixos && echo secret > ~/.ssh/id_test && printf '[user]\\n\\tname = The User\\n\\temail = user@example.org\\n' > ~/.config/git/config && "
         + repository.format("~/alpha")
-        + " && mkdir -p ~/outside ~/repos/guarded/guarded ~/repos/guarded/nested/deep && echo outside-content > ~/outside/marker && echo rule > ~/repos/guarded/guarded/file"
-        " && echo deep-rule > ~/repos/guarded/nested/deep/file && echo beside > ~/repos/guarded/nested/beside && echo text > ~/repos/guarded/ordinary && git init -q -b main ~/repos/guarded"
-        " && git -C ~/repos/guarded add . && git -C ~/repos/guarded commit -q -m base && git -C ~/repos/guarded branch b1"
+        + " && mkdir -p ~/outside ~/projects/tools/nixos/guarded/guarded ~/projects/tools/nixos/guarded/nested/deep && echo outside-content > ~/outside/marker && echo rule > ~/projects/tools/nixos/guarded/guarded/file"
+        " && echo deep-rule > ~/projects/tools/nixos/guarded/nested/deep/file && echo beside > ~/projects/tools/nixos/guarded/nested/beside && echo text > ~/projects/tools/nixos/guarded/ordinary && git init -q -b main ~/projects/tools/nixos/guarded"
+        " && git -C ~/projects/tools/nixos/guarded add . && git -C ~/projects/tools/nixos/guarded commit -q -m base && git -C ~/projects/tools/nixos/guarded branch b1"
     )
 )
 
@@ -278,9 +278,9 @@ with subtest("Finding 6: the preparation step and the question about uncommitted
 with subtest("A copy of a repository with protected files keeps them read-only, unless the session is unlocked"):
     probe = 'echo x >> guarded/file 2>/dev/null; echo "guarded=$?"; echo new > guarded/new 2>/dev/null; echo "new=$?"; echo x >> ordinary; echo "ordinary=$?"'
     for options in ["--branch b1 --name p1", "--role manager"]:
-        out = machine.succeed(start(options, probe, project="~/repos/guarded", launcher="worker-shell-guarded"))
+        out = machine.succeed(start(options, probe, project="~/projects/tools/nixos/guarded", launcher="worker-shell-guarded"))
         assert out.split() == ["guarded=1", "new=1", "ordinary=0"], f"{options}: {out}"
-    out = machine.succeed(start("--unlock --branch b1 --name p1", probe, project="~/repos/guarded", launcher="worker-shell-guarded") + " 2>&1")
+    out = machine.succeed(start("--unlock --branch b1 --name p1", probe, project="~/projects/tools/nixos/guarded", launcher="worker-shell-guarded") + " 2>&1")
     print("protected copy, unlocked:", out)
     assert "unlocked for this session" in out and out.split()[-3:] == ["guarded=0", "new=0", "ordinary=0"], out
     # Control: the same launcher in a project without protected files
@@ -288,7 +288,7 @@ with subtest("A copy of a repository with protected files keeps them read-only, 
 
 with subtest("Point 1 of the review: what an ordinary session has read-only in its project, its queued jobs have read-only too"):
     # The mounts are named by path in the view and opened anew for every job, by the same program as for the agent
-    machine.succeed(asUser("cd ~/repos/guarded && git checkout -q -- . && git status --porcelain | wc -l | grep -qx 0"))
+    machine.succeed(asUser("cd ~/projects/tools/nixos/guarded && git checkout -q -- . && git status --porcelain | wc -l | grep -qx 0"))
     attempt = (
         "for target in .git/hooks/planted guarded/file nested/deep/file; do if { echo change >> $target; } 2>/dev/null; then echo \"$target=accepted\"; else echo \"$target=refused\"; fi; done;"
         " if mv nested nested.away 2>/dev/null; then echo rename=accepted; else echo rename=refused; fi;"
@@ -296,17 +296,17 @@ with subtest("Point 1 of the review: what an ordinary session has read-only in i
     )
     expected = [".git/hooks/planted=refused", "guarded/file=refused", "nested/deep/file=refused", "rename=refused", "beside=accepted"]
     for label, command in [("the agent", attempt), ("a job", f"queue run -- bash -c {shlex.quote(attempt)}")]:
-        out = machine.succeed(start("", command, project="~/repos/guarded", launcher="worker-shell-guarded") + " 2>&1")
+        out = machine.succeed(start("", command, project="~/projects/tools/nixos/guarded", launcher="worker-shell-guarded") + " 2>&1")
         print(f"an ordinary session in a repository with protected files, {label}:", out)
         assert out.split() == expected, f"{label}: {out}"
     # Control: with --unlock the protected files can be changed in a job as by the agent; .git stays read-only
-    out = machine.succeed(start("--unlock", f"queue run -- bash -c {shlex.quote(attempt)}", project="~/repos/guarded", launcher="worker-shell-guarded") + " 2>/dev/null")
+    out = machine.succeed(start("--unlock", f"queue run -- bash -c {shlex.quote(attempt)}", project="~/projects/tools/nixos/guarded", launcher="worker-shell-guarded") + " 2>/dev/null")
     # (after the rename there is no nested/beside to change)
     assert out.split() == [".git/hooks/planted=refused", "guarded/file=accepted", "nested/deep/file=accepted", "rename=accepted", "beside=refused"], out
-    machine.succeed(asUser("cd ~/repos/guarded && rm -rf nested && mv nested.away nested && git checkout -q -- . && test ! -e .git/hooks/planted"))
+    machine.succeed(asUser("cd ~/projects/tools/nixos/guarded && rm -rf nested && mv nested.away nested && git checkout -q -- . && test ! -e .git/hooks/planted"))
 
 with subtest("Instruction 6: the folders above a protected path in a copy can be neither renamed nor replaced, and a link in their place stops the start"):
-    guarded = lambda options, script: start(options, script, project="~/repos/guarded", launcher="worker-shell-guarded")
+    guarded = lambda options, script: start(options, script, project="~/projects/tools/nixos/guarded", launcher="worker-shell-guarded")
     attempt = (
         "if mv nested nested.away 2>/dev/null && mkdir -p nested/deep && echo replaced > nested/deep/file; then echo parent-replace=accepted; else echo parent-replace=refused; fi;"
         " if mv nested/deep nested/deep.away 2>/dev/null; then echo inner-rename=accepted; else echo inner-rename=refused; fi;"

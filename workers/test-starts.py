@@ -41,18 +41,18 @@ machine.wait_for_unit("user@1000.service")
 machine.succeed(
     asUser(
         f"mkdir -p {shlex.quote(home + '/projects with space/alpha')} {shlex.quote(home + '/projects with space/plain')} "
-        f"{shlex.quote(home + '/repos/guarded/protected')} {shlex.quote(home + '/shared data/read only')} "
+        f"{shlex.quote(home + '/projects/tools/nixos/guarded/protected')} {shlex.quote(home + '/shared data/read only')} "
         f"{shlex.quote(home + '/shared data/write space')} {shlex.quote(home + '/movable old')}"
         f" && git init -q -b main {shlex.quote(home + '/projects with space/alpha')}"
         f" && echo base > {shlex.quote(home + '/projects with space/alpha/file')}"
         f" && git -C {shlex.quote(home + '/projects with space/alpha')} add ."
         f" && git -C {shlex.quote(home + '/projects with space/alpha')} -c user.name=t -c user.email=t@t commit -q -m base"
         f" && git -C {shlex.quote(home + '/projects with space/alpha')} branch b1"
-        f" && git init -q -b main {shlex.quote(home + '/repos/guarded')}"
-        f" && echo base > {shlex.quote(home + '/repos/guarded/file')}"
-        f" && git -C {shlex.quote(home + '/repos/guarded')} add ."
-        f" && git -C {shlex.quote(home + '/repos/guarded')} -c user.name=t -c user.email=t@t commit -q -m base"
-        f" && git -C {shlex.quote(home + '/repos/guarded')} branch b1"
+        f" && git init -q -b main {shlex.quote(home + '/projects/tools/nixos/guarded')}"
+        f" && echo base > {shlex.quote(home + '/projects/tools/nixos/guarded/file')}"
+        f" && git -C {shlex.quote(home + '/projects/tools/nixos/guarded')} add ."
+        f" && git -C {shlex.quote(home + '/projects/tools/nixos/guarded')} -c user.name=t -c user.email=t@t commit -q -m base"
+        f" && git -C {shlex.quote(home + '/projects/tools/nixos/guarded')} branch b1"
     )
 )
 
@@ -114,7 +114,7 @@ with subtest("read-only and writable shares round-trip exactly"):
 with subtest("secrets prompts unlock and selectors are not persisted"):
     machine.succeed(
         asUser(
-            f"cd {shlex.quote(home + '/repos/guarded')}"
+            f"cd {shlex.quote(home + '/projects/tools/nixos/guarded')}"
             " && pi --branch b1 --name unsafe --unlock --model 'model one' --offline"
             " --api-key 'api secret' --system-prompt 'prompt secret' --session 'session secret' 'initial secret'"
         )

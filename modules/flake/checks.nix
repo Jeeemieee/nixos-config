@@ -517,8 +517,8 @@
         # A commit in the two kept repositories goes through the guard, named in the user's own git settings
         assert
           map (include: include.condition) user.programs.git.includes == [
-            "gitdir:~/repos/nixos-config/"
-            "gitdir:~/repos/nixos-secrets/"
+            "gitdir:~/projects/tools/nixos/nixos-config/"
+            "gitdir:~/projects/tools/nixos/nixos-secrets/"
           ];
         assert lib.all (
           include: lib.hasInfix "config-guard-hooks" include.contents.core.hooksPath
