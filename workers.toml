@@ -1,0 +1,42 @@
+# How the workers' tools run this project's tests (docs/WORKERS.md, "The tests a worker is held to")
+# A manager's whole-suite run takes `all` from the main branch; an implementer's run takes `paths` and `selected` from the
+# commit of its own branch that its approval names. Keep this file the same on every branch that has workers
+[tests]
+# Files that hold tests and nothing that is tested: an implementer's run takes them from the project in place of the worker's own
+# Never name a file here that also holds what is tested (modules/dev/pi.nix, modules/dev/workers.nix): the run would then test
+# the project's old code and pass whatever the worker committed. Name files, not folders: a folder would delete a worker's new tests
+paths = [
+  "workers/sample-session.jsonl",
+  "workers/test-access.py",
+  "workers/test-bundle-large.py",
+  "workers/test-bundle.py",
+  "workers/test-git.py",
+  "workers/test-gpu.py",
+  "workers/test-history.py",
+  "workers/test-layout.py",
+  "workers/test-manager-publication.py",
+  "workers/test-manager-review.ts",
+  "workers/test-memory.py",
+  "workers/test-provider.ts",
+  "workers/test-queue.py",
+  "workers/test-reader.py",
+  "workers/test-roles.py",
+  "workers/test-starts.py",
+  "workers/test-sys.py",
+]
+# The whole suite, one build at a time, with a cache folder of the job's own: the worker's cache folder is the worker's to write
+all = ["env", "XDG_CACHE_HOME=/tmp/acceptance-cache", "nix", "--extra-experimental-features", "nix-command flakes", "flake", "check", "--offline", "--no-eval-cache", "--max-jobs", "1", "-L", "path:."]
+# The named checks. A name is a check of this flake and nothing else: no attribute below it (workers-roles.driver builds the
+# test's driver without running the test), and no search in packages (the leading dot)
+selected = ["bash", "-euc", '''
+[ "$#" -gt 0 ] || { echo "acceptance: no check was named; nothing was run" >&2; exit 2; }
+targets=()
+for name in "$@"; do
+  case "$name" in
+    "" | -* | *[!a-z0-9-]*) echo "acceptance: '$name' is not the name of a check of this flake (lower-case letters, digits and '-'); nothing was run" >&2; exit 2 ;;
+  esac
+  targets+=("path:$PWD#.checks.x86_64-linux.$name")
+done
+export XDG_CACHE_HOME=/tmp/acceptance-cache
+exec nix --extra-experimental-features 'nix-command flakes' build --offline --no-eval-cache --max-jobs 1 --no-link -L "${targets[@]}"
+''', "acceptance"]
