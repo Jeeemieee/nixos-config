@@ -11,8 +11,9 @@ A project gets its tools from building blocks that are defined once, in `dev-env
 | `numerics-cpu` | Open MPI, PETSc 3.25 and SLEPc with MUMPS, ScaLAPACK, METIS and hypre, unmodified from nixpkgs (binary cache); with `python` also numpy, scipy, mpi4py, petsc4py and slepc4py |
 | `numerics-cuda` | The same with PETSc and SLEPc built for CUDA 12.6 (GPU architecture 8.9, the laptop's RTX 3500 Ada), plus `nvcc` and the CUDA libraries for the project's own code |
 | `openfoam` | OpenFOAM v2512 from ESI (openfoam.com) with Scotch, CGAL and FFTW, built against the same Open MPI as the numerics blocks; its environment loaded as by `source etc/bashrc`; `wmake` with `flex` and `m4` for the project's own solvers and libraries. Without ParaView, and without the modules that are separate repositories (cfMesh, the PETSc solver interface, ADIOS, the ParaView plugins) |
+| `firedrake` | Firedrake 2026.4 with its adjoint (pyadjoint), on the CPU; needs `python` and `numerics-cpu` ([below](#firedrake)) |
 
-A project chooses any of `python`, `cpp` and `openfoam`, and at most one numerics block. Both numerics blocks together, or an unknown name, fail with a message. Extra tools go into `packages`.
+A project chooses any of `python`, `cpp` and `openfoam`, and at most one numerics block; `firedrake` comes on top of `python` and `numerics-cpu`. Any other combination, or an unknown name, fails with a message. Extra tools go into `packages`.
 
 The blocks are a flake of their own, `dev-env/flake.nix`, whose only input is `nixpkgs` (`nixos-unstable`), independent of the hosts' package set. A project's lock therefore holds only `blocks` and that `nixpkgs`, not this repository's other inputs. This repository's `nixpkgs-unstable` follows the blocks' pin, so the `dev-env-*` checks test exactly what projects get; its lock keeps a copy of that pin, and the `dev-env-lock-in-step` check fails when the copy and `dev-env/flake.lock` differ. `lib.pkgs` is the blocks' package set, for a project that builds a package of its own with the shell's Python. The CUDA packages are unfree; their names are allowed inside `dev-env/cuda-overlay.nix` only, not on the hosts' allowlist. The first use of `numerics-cuda` on a machine builds PETSc with CUDA (about a quarter of an hour).
 
@@ -32,6 +33,50 @@ A project's flake names the blocks as `inputs.blocks.url = "github:Jeeemieee/nix
 Choose the blocks in `environment/nix/flake.nix`, then `direnv allow` and `nix-direnv-reload`; run `nix-direnv-reload` again after every change of `flake.nix` or `flake.lock`, since the environment is not reloaded by itself (see [DIRENV.md](DIRENV.md)). The template's `README.md` describes the Python steps: `uv venv --system-site-packages` once, then `uv add <package>`; the numerics packages come from the shell and are listed under `exclude-dependencies` in `pyproject.toml`, so uv does not install its own copies.
 
 Update the blocks of a project with `nix flake update blocks`, then delete `.venv` and create it again.
+
+## Firedrake
+
+[Firedrake](https://www.firedrakeproject.org) runs on the CPU, in serial and with MPI, with its adjoint. It uses the PETSc, Open MPI and Python of the shell. In `environment/nix/flake.nix`:
+
+```nix
+blocks = [ "python" "numerics-cpu" "firedrake" ];
+```
+
+`firedrake` needs both other blocks and is refused without them, or with `numerics-cuda`. `cpp` and `openfoam` can be added.
+
+To try it, save this as `poisson.py`. It solves a problem with a known solution and differentiates through the solve; both printed errors should be far below 1e-10:
+
+```python
+from firedrake import *
+from firedrake.adjoint import *
+
+continue_annotation()
+mesh = UnitSquareMesh(8, 8)
+V = FunctionSpace(mesh, "CG", 2)
+m = Function(FunctionSpace(mesh, "R", 0), val=2.0)
+u, v = Function(V), TestFunction(V)
+direct = {"ksp_type": "preonly", "pc_type": "lu", "pc_factor_mat_solver_type": "mumps"}
+solve(inner(grad(u), grad(v)) * dx - m * v * dx == 0, u, DirichletBC(V, 0, (1, 2)), solver_parameters=direct)
+J = assemble(0.5 * u**2 * dx)
+dJ = assemble(action(ReducedFunctional(J, Control(m)).derivative(), Function(m.function_space(), val=1.0)))
+
+x, y = SpatialCoordinate(mesh)
+PETSc.Sys.Print("processes:", mesh.comm.size)
+PETSc.Sys.Print("error of the solution:  ", errornorm(x * (1 - x), u))
+PETSc.Sys.Print("error of the derivative:", abs(dJ - 1 / 60))
+```
+
+```bash
+export OMP_NUM_THREADS=1
+python poisson.py
+mpiexec -n 2 python poisson.py
+```
+
+- **Threads**: Firedrake warns unless `OMP_NUM_THREADS=1`. The shell does not set it, because it would also apply to every other program
+- **First run**: Firedrake compiles C code for every new form and keeps it in `~/.cache` (`pyop2`, `tsfc`), or in `.venv/.cache` while a venv is active. The first run of a script is therefore slower. `firedrake-clean` empties the cache
+- **venv**: `uv venv --system-site-packages` works as for the numerics blocks. Do not install Firedrake, PETSc, MPI or h5py with uv or pip: they would not match the shell's PETSc and MPI. Add `"firedrake"` and `"h5py"` to `exclude-dependencies` in `pyproject.toml`
+- **Two corrected links**: Firedrake uses libsupermesh to combine two different meshes, for example in `project` from one mesh onto another. nixpkgs' libsupermesh is a static library that does not bring libspatialindex along, so two links lack it: that of an extension when the package is built, which stops the build, and that of each kernel that Firedrake compiles at run time to combine meshes, which would only fail in your shell. `dev-env/dev-shell.nix` adds the library to both. There is nothing to set
+- **Build time**: no binary cache has the corrected package. A machine compiles it when its Nix store does not hold it: at the first use, and when the blocks' nixpkgs pin or the correction changes, not at every update of the blocks. This takes 2 min 13 s on the laptop (2026-12-28), its own checks included
 
 ## What a shell sets
 
@@ -59,10 +104,16 @@ A worker session can see those read-only driver files but not the GPU devices. R
 
 `nix flake check` runs these in the Nix sandbox (`dev-env/checks.nix`, as `dev-env-*`): the sum of ranks with mpi4py on 1, 2 and 4 processes; a tridiagonal system with a manufactured solution solved with MUMPS through petsc4py on 1 and 2 processes and through PETSc's C interface built with CMake (relative error below 1e-10); the five smallest eigenvalues of the 1D Laplacian with slepc4py against the analytic values; an MPI program in Fortran; that the C program and petsc4py load the same PETSc and that each shell's closure contains exactly one; that only the CUDA variant reports CUDA; the two refusals; and that `ipykernel` imports.
 
+For `firedrake` (`b15` to `b17`): a Poisson problem on 1 and 2 processes against its analytic solution (relative error below 1e-10), with kernels compiled in the run and one PETSc and one MPI in each process; the derivative through the solve, on 1 process, against its value by hand (1e-10) and by the second order of its Taylor remainder; that the shell's closure holds one PETSc and one Open MPI; the refusals; and, on 1 process, two meshes of the unit square of which neither refines the other: the mixed mass matrix of linear elements against its sum and an integral by hand, and the projection of a function that quadratic elements represent exactly (absolute errors below 1e-12). Firedrake's own checks run when it is built. They do not replace the last test: the one supermesh case among them returns before it assembles anything.
+
 For `openfoam` (`f1` to `f6`): `simpleFoam -help` reports v2512; the cavity tutorial runs with `blockMesh` and `icoFoam` to its last time; the same case on 4 processes (`decomposePar`, `mpirun -np 4 icoFoam -parallel`, `reconstructPar`) gives the fields of the serial run to the six digits written, with the linear solvers of both runs set to 1e-12, because at the tutorial's own tolerances a parallel run differs from a serial one in the last digits; a program of our own is compiled with `wmake`, installed into the user folder and reports the 400 cells and the volume of the cavity; with `numerics-cpu` in the same shell there is one MPI launcher on `PATH`, OpenFOAM and PETSc link the same `libmpi`, the closure holds one Open MPI, and the parallel cavity, the C program with PETSc and MUMPS through petsc4py all run; and the user folder is the hidden folder of the home in a terminal, `.openfoam/` of the project when the home is in memory, and a named folder when one is set, and comes first on both paths.
 
 Run by hand on the laptop's GPU under Ubuntu, with the driver libraries passed explicitly (2026-11-12): conjugate gradients with Jacobi on the GPU on 1 and 2 processes (relative error 8.4e-13, equal to the CPU result to 1.3e-16), MUMPS in the CUDA build, a CUDA program compiled with `nvcc` (identical to the CPU result), and SLEPc. Also by hand: `uv add matplotlib cadquery` on top of the shell's packages (the numerics packages stay the shell's, the others land in `.venv`; `dev-env/tests/import_origins.py` prints where each comes from), a CadQuery box with the expected volume and STL (`dev-env/tests/b10_cadquery.py`), and `uv add numpy` with the `python` block alone.
 
 Run by hand for `openfoam` under Ubuntu (2026-11-14), with v2606 compiled for the trial, in a project made from the template: the checks' steps outside the Nix sandbox, a `coded` function object, which OpenFOAM compiles while the solver runs, `simpleFoam` on 4 processes decomposed with Scotch (pitzDaily), `snappyHexMesh` through the `Allrun` of the flange tutorial, and the parallel cavity in a shell with `numerics-cuda`. Not tested for `openfoam`: those steps with v2512 (only the checks ran with it), the other tutorials, PETSc on the GPU beside OpenFOAM, PyPI wheels in a shell that carries OpenFOAM's `LD_LIBRARY_PATH`, the choice of the user folder in a real pi sandbox, and the block on NixOS itself.
+
+Run by hand for `firedrake` (2026-12-28): Firedrake's own test file for mixed mass matrices, in full (72 cases, 50 of which assemble one, on triangles and tetrahedra).
+
+Not tested for `firedrake`: combining two meshes on several processes or differentiating through it, the adjoint on several processes beyond the example above, more than 2 processes except in Firedrake's own checks, and packages from PyPI beside it.
 
 Not tested: multigrid or hypre on GPU matrices, GPU factorisations, SLEPc with GPU types, a notebook kernel in VSCodium, and the GPU tests on NixOS itself. The GPU tests are `dev-env/tests/ksp_tridiag.py` with `-vec_type cuda -mat_type aijcusparse`, `g1_import_device.py` and `g7_saxpy.cu`.

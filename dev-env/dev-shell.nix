@@ -1,7 +1,7 @@
 # Development shells composed from building blocks
 #
-# What it is    The function that makes a project's shell from named blocks: python, cpp, openfoam, and at most one of
-#               numerics-cpu and numerics-cuda
+# What it is    The function that makes a project's shell from named blocks: python, cpp, openfoam, at most one of
+#               numerics-cpu and numerics-cuda, and firedrake on top of python and numerics-cpu
 # Who uses it   A project's flake.nix through this repository's lib.devShell (modules/flake/dev-env.nix), and the checks
 # A project adds Its blocks and packages of its own, for example
 #               devShell { blocks = [ "python" "numerics-cpu" ]; packages = pkgs: [ pkgs.gmsh ]; }
@@ -20,6 +20,7 @@ let
     "numerics-cpu"
     "numerics-cuda"
     "openfoam"
+    "firedrake"
   ];
 
   # Unmodified nixpkgs for every shell without numerics-cuda; explicit empty config and
@@ -61,6 +62,30 @@ let
   # OpenFOAM from ESI, built against pkgs.mpi, the MPI of the numerics blocks
   openfoam = import ./openfoam.nix { inherit pkgs; };
 
+  # Firedrake from nixpkgs, with libspatialindex added to the two links that use libsupermesh
+  # nixpkgs' Python libsupermesh is a static library, which does not bring libspatialindex along; Firedrake
+  # expects a shared one that does. Firedrake's own checks run in the build
+  #   - setup.py links an extension when the package is built; without the library the package does not build
+  #   - supermeshing.py links a kernel when two meshes are combined, in the user's shell, which does not search the
+  #     package's build inputs: it gets the full path, to link with and to load from. Only the check b17 notices it
+  # Remove both when pkgs.python313Packages.firedrake builds and passes b17 by itself; if either text changes, the
+  # build stops here
+  firedrake = pkgs.python313Packages.firedrake.overrideAttrs (old: {
+    buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.libspatialindex ];
+    postPatch = old.postPatch + ''
+      substituteInPlace setup.py --replace-fail \
+        'libraries=["supermesh"]' 'libraries=["supermesh", "spatialindex"]'
+      substituteInPlace firedrake/supermeshing.py --replace-fail \
+        '["-lpetsc", "-lsupermesh"]' \
+        '["-lpetsc", "-lsupermesh", "-L${pkgs.libspatialindex}/lib", "-Wl,-rpath,${pkgs.libspatialindex}/lib", "-lspatialindex"]'
+    '';
+  });
+  # The blocks that Firedrake runs on and that the project did not ask for
+  missingForFiredrake = lib.subtractLists blocks [
+    "python"
+    "numerics-cpu"
+  ];
+
   ## Part 3. Python
   # Libraries that PyPI wheels expect from the system
   wheelLibraries = [
@@ -84,6 +109,7 @@ let
         ps.petsc4py
         ps.slepc4py
       ]
+      ++ lib.optional (has "firedrake") firedrake
     )).override
       {
         makeWrapperArgs = [
@@ -149,11 +175,16 @@ let
   '';
 in
 ## Part 5. The shell
-# A name that is no block, and the two numerics blocks together, are refused with the reason
+# A name that is no block, the two numerics blocks together, and firedrake without what it runs on, are refused
+# with the reason
 if (unknownBlocks != [ ]) then
   throw "devShell: unknown block(s) ${lib.concatStringsSep ", " unknownBlocks}; known blocks are ${lib.concatStringsSep ", " knownBlocks}"
 else if (has "numerics-cpu" && has "numerics-cuda") then
   throw "devShell: the blocks numerics-cpu and numerics-cuda exclude each other; choose at most one"
+else if (has "firedrake" && has "numerics-cuda") then
+  throw "devShell: the block firedrake runs on the CPU only; choose numerics-cpu instead of numerics-cuda"
+else if (has "firedrake" && missingForFiredrake != [ ]) then
+  throw "devShell: the block firedrake needs the blocks python and numerics-cpu; add ${lib.concatStringsSep " and " missingForFiredrake}"
 else
   pkgs.mkShell (
     {

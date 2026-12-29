@@ -1,7 +1,7 @@
 # Checks of the development building blocks
 #
 # What it is    One test in the Nix sandbox for each thing the blocks promise: b1-b8 and b14 for Python and the numerics,
-#               f1-f6 for OpenFOAM (docs/DEV-ENVIRONMENTS.md)
+#               b15-b17 for Firedrake, f1-f6 for OpenFOAM (docs/DEV-ENVIRONMENTS.md)
 # Who uses it   `nix flake check` and `config check`, as dev-env-<name> (modules/flake/dev-env.nix)
 # A user adds   A check for a new block; an OpenFOAM update changes openfoamRelease below
 # Protected     Yes, with all of dev-env/ (docs/UPKEEP.md)
@@ -64,6 +64,13 @@ let
   # The release the openfoam block must provide, written here and not read from the
   # package: an update changes dev-env/openfoam.nix and this line
   openfoamRelease = "v2512";
+
+  # The blocks of a Firedrake project
+  firedrakeBlocks = [
+    "python"
+    "numerics-cpu"
+    "firedrake"
+  ];
 
   # OpenFOAM's cavity tutorial (400 cells, icoFoam) as a writable folder
   copyCavity = folder: ''
@@ -222,6 +229,52 @@ rec {
   # The python block carries the kernel that Jupyter notebooks run in
   b14-ipykernel = inShell "b14-ipykernel" [ "python" ] ''
     python -c "import ipykernel; print('ipykernel', ipykernel.__version__, 'from', ipykernel.__file__)"
+  '';
+
+  # Firedrake: a problem with a known solution on one process and on two, and the derivative through the solve
+  # Each run starts with an empty home, where Firedrake keeps its compiled kernels, so it has to compile them
+  b15-firedrake = inShell "b15-firedrake" firedrakeBlocks ''
+    HOME=$(mktemp -d) python b15_firedrake.py --ranks 1 --adjoint
+    HOME=$(mktemp -d) mpiexec -n 2 python b15_firedrake.py --ranks 2
+  '';
+
+  # Firedrake brings neither a PETSc nor an MPI of its own
+  b15-closure-petsc = onePetscInClosure "b15-closure-petsc" firedrakeBlocks;
+  b15-closure-mpi = oneInClosure "b15-closure-mpi" "openmpi-[0-9.]+$" firedrakeBlocks;
+
+  # firedrake without python or numerics-cpu, or with the GPU block, is refused; with both it is accepted
+  b16-firedrake-refusals =
+    assert refused { blocks = [ "firedrake" ]; };
+    assert refused {
+      blocks = [
+        "python"
+        "firedrake"
+      ];
+    };
+    assert refused {
+      blocks = [
+        "numerics-cpu"
+        "firedrake"
+      ];
+    };
+    assert refused {
+      blocks = [
+        "python"
+        "numerics-cuda"
+        "firedrake"
+      ];
+    };
+    assert !(refused { blocks = firedrakeBlocks; });
+    pkgs.runCommand "check-b16-firedrake-refusals" { } ''touch "$out"'';
+
+  # Firedrake between two different meshes: the mixed mass matrix and a projection, against values by hand
+  # Each runs in its own process with an empty home, and both always run, so that no failure hides the other
+  b17-firedrake-supermesh = inShell "b17-firedrake-supermesh" firedrakeBlocks ''
+    failed=
+    for case in mass projection; do
+      HOME=$(mktemp -d) python b17_supermesh.py --case $case || failed="$failed $case"
+    done
+    [ -z "$failed" ] || { echo "FAIL:$failed"; exit 1; }
   '';
 
   ## Part 3. The openfoam block
